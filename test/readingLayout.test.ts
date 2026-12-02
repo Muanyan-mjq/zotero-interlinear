@@ -377,3 +377,190 @@ describe("native Zotero reading-mode highlight layout", function () {
     }
   });
 });
+
+// The suites above use a two-paragraph fixture, which cannot scroll. This one
+// uses a real multi-page PDF so the reader has a genuine scroll/column range:
+// it is the closest automated stand-in for "drag the scrollbar halfway down,
+// then let translations stream in".
+function longSamplePDF(pageCount = 4, linesPerPage = 24): string {
+  const line = (page: number, index: number) =>
+    `Paragraph ${page + 1}.${index + 1} keeps a stable position while translations are inserted around it.`;
+  const streamFor = (page: number) =>
+    [
+      "BT",
+      "/F1 11 Tf",
+      "50 750 Td",
+      "16 TL",
+      ...Array.from({ length: linesPerPage }, (_, index) => `(${line(page, index)}) Tj T*`),
+      "ET",
+    ].join("\n");
+  const pageObjectNumbers = Array.from({ length: pageCount }, (_, index) => 3 + index);
+  const contentObjectNumbers = Array.from(
+    { length: pageCount },
+    (_, index) => 3 + pageCount + index,
+  );
+  const fontObjectNumber = 3 + pageCount * 2;
+  const objects: string[] = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${pageObjectNumbers
+      .map((number) => `${number} 0 R`)
+      .join(" ")}] /Count ${pageCount} >>`,
+  ];
+  for (let page = 0; page < pageCount; page += 1) {
+    objects.push(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontObjectNumber} 0 R >> >> /Contents ${contentObjectNumbers[page]} 0 R >>`,
+    );
+  }
+  for (let page = 0; page < pageCount; page += 1) {
+    const stream = streamFor(page);
+    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+  }
+  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const [index, object] of objects.entries()) {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  }
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) {
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  }
+  return pdf + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+
+describe("long document scroll stability", function () {
+  this.timeout(90000);
+  let attachment: any;
+  let reader: any;
+  let view: any;
+  let doc: Document;
+  let temporaryFile: any;
+
+  before(async function () {
+    try {
+      temporaryFile = Zotero.getTempDirectory();
+      temporaryFile.append(`bilingual-long-layout-${Date.now()}.pdf`);
+      await Zotero.File.putContentsAsync(temporaryFile, longSamplePDF());
+      attachment = await Zotero.Attachments.importFromFile({ file: temporaryFile });
+      reader = await Zotero.Reader.open(attachment.id);
+      await reader._initPromise;
+      const internal = reader._internalReader;
+      await internal._primaryView.initializedPromise;
+      await internal._setReadingMode(true, true);
+      view = internal._primarySDTView;
+      await view.initializedPromise;
+      doc = view._iframeDocument;
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        if (doc.querySelectorAll("#sdt-content > [data-ref-path]").length >= 12) break;
+        await Zotero.Promise.delay(100);
+      }
+      await Zotero.Promise.delay(300);
+    } catch (error: any) {
+      assert.fail(`Long reading-mode fixture: ${String(error)}\n${error?.stack || ""}`);
+    }
+  });
+
+  after(async function () {
+    if (doc) cleanupReadingLayout(doc);
+    if (reader) await reader.close();
+    if (attachment) await attachment.eraseTx();
+    if (temporaryFile?.exists()) temporaryFile.remove(false);
+    // Let Zotero finish tearing the extra reader down before the next suite
+    // installs its own reader registry snapshot.
+    await Zotero.Promise.delay(500);
+  });
+
+  function blocks(): HTMLElement[] {
+    return Array.from(
+      doc.querySelectorAll("#sdt-content > [data-ref-path]"),
+    ) as HTMLElement[];
+  }
+
+  function topVisibleBlock(): { element: HTMLElement; top: number } | null {
+    for (const element of blocks()) {
+      const rect = element.getBoundingClientRect();
+      if (rect.height > 0 && rect.bottom > 0) return { element, top: rect.top };
+    }
+    return null;
+  }
+
+  function insertAround(anchor: HTMLElement, count: number): HTMLElement[] {
+    const inserted: HTMLElement[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const block = doc.createElement("div");
+      block.className = "interlinear-translation";
+      block.dataset.sourceRefPath = anchor.dataset.refPath || "0";
+      block.style.cssText = "height:110px;margin:6px 0";
+      block.textContent = `译文 ${index + 1}`;
+      anchor.before(block);
+      inserted.push(block);
+    }
+    return inserted;
+  }
+
+  nativeTest(
+    "keeps the reading position while blocks stream into a long document",
+    async function () {
+      assert.isAbove(blocks().length, 3, "The fixture must produce a multi-block document");
+      observeReadingLayout(view, doc);
+      const paginated = doc.body.classList.contains("flow-mode-paginated");
+      try {
+        let beforePage: number | null = null;
+        let before: { element: HTMLElement; top: number } | null = null;
+        if (paginated) {
+          view.navigate({ pageIndex: 2 }, { behavior: "instant", skipHistory: true });
+          await Zotero.Promise.delay(300);
+          beforePage = view._getVisiblePageIndex();
+          assert.isNotNull(beforePage, "Paginated fixture must expose a page index");
+        } else {
+          doc.defaultView.scrollTo(0, 1400);
+          await Zotero.Promise.delay(250);
+          before = topVisibleBlock();
+          assert.exists(before, "The scrolled fixture must keep a block in view");
+        }
+
+        const anchor = before?.element || topVisibleBlock()?.element;
+        assert.exists(anchor, "A paragraph must be visible before inserting");
+        const inserted = insertAround(anchor!, 6);
+        // Also stream into a paragraph far below: finished blocks keep arriving.
+        const tail = blocks()[blocks().length - 1];
+        insertAround(tail, 4);
+        await Zotero.Promise.delay(800);
+
+        assert.equal(
+          doc.querySelectorAll(".interlinear-translation").length,
+          inserted.length + 4,
+          "All inserted blocks must stay in the document",
+        );
+
+        if (paginated) {
+          const afterPage = view._getVisiblePageIndex();
+          assert.equal(
+            afterPage,
+            beforePage,
+            "A column reflow must not move the reader to another page",
+          );
+        } else {
+          const after = anchor!.getBoundingClientRect().top;
+          assert.isBelow(
+            Math.abs(after - before!.top),
+            4,
+            `The anchored paragraph must stay put (moved ${after - before!.top}px)`,
+          );
+        }
+      } finally {
+        for (const block of Array.from(
+          doc.querySelectorAll(".interlinear-translation"),
+        ) as HTMLElement[]) {
+          block.remove();
+        }
+        cleanupReadingLayout(doc);
+        await Zotero.Promise.delay(200);
+      }
+    },
+  );
+});
