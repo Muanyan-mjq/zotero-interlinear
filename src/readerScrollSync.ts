@@ -109,6 +109,14 @@ function getWindow(doc: Document): any {
   }
 }
 
+function isPaginatedDocument(doc: Document): boolean {
+  try {
+    return Boolean(doc.body?.classList.contains("flow-mode-paginated"));
+  } catch (_) {
+    return false;
+  }
+}
+
 function getScrollTop(doc: Document): number {
   const win = getWindow(doc);
   const host = doc.scrollingElement as HTMLElement | null;
@@ -246,6 +254,17 @@ export function createScrollSync(
     }
     const element = findPeerElement(peer, pick.refPath);
     if (!element) return;
+    if (isPaginatedDocument(peer.doc)) {
+      // Paginated layout scrolls in columns: `scrollTo` is a no-op on the body,
+      // so drive the pane the same way Zotero's own page navigation does.
+      lastWrite.set(peer.doc, Date.now());
+      try {
+        element.scrollIntoView({ behavior: "instant", block: "start" });
+      } catch (_) {
+        // A torn-down pane keeps its last position.
+      }
+      return;
+    }
     const rect = element.getBoundingClientRect();
     const target = targetScrollTop(getScrollTop(peer.doc), rect, pick.progress);
     if (Math.abs(target - getScrollTop(peer.doc)) <= 1) return;

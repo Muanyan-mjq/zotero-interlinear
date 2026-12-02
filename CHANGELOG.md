@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The pre-Interlinear history of the fork lives in the Git history and is not
 reproduced here.
 
+## [0.9.3] - 2026-12-02
+
+### Fixed
+
+- Scroll sync between split panes and reader tabs now works in paginated
+  (column) layout. It used to write a pixel `scrollTop`, which a paginated pane
+  ignores, so the other side stayed where it was; it now brings the matching
+  paragraph into view the same way Zotero's own page navigation does, and still
+  suppresses the echo so the two panes do not fight.
+
 ## [0.9.2] - 2026-12-02
 
 ### Fixed
