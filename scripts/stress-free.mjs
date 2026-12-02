@@ -9,6 +9,7 @@
 //
 // Usage:
 //   NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897 node scripts/stress-free.mjs
+//   INTERLINEAR_STRESS_CONCURRENCY=2 INTERLINEAR_STRESS_BURST=2 node scripts/stress-free.mjs
 //
 // Alibaba and Azure need credentials and are skipped without them:
 //   ALIBABA_ACCESS_KEY_ID=... ALIBABA_ACCESS_KEY_SECRET=... \
@@ -132,6 +133,14 @@ async function pool(tasks, concurrency) {
 
 async function stressEdge() {
   const endpoint = buildMicrosoftEndpoint(SOURCE, TARGET);
+  const concurrency = Math.max(
+    1,
+    Number(process.env.INTERLINEAR_STRESS_CONCURRENCY || 4) || 4,
+  );
+  const burstConcurrency = Math.max(
+    1,
+    Number(process.env.INTERLINEAR_STRESS_BURST || 8) || 8,
+  );
   const mixed = [
     [TEXTS[0], TEXTS[2], TEXTS[4]],
     [TEXTS[1]],
@@ -166,16 +175,16 @@ async function stressEdge() {
 
   const functional = await pool(
     Array.from({ length: 16 }, () => () => request(mixed[Math.floor(Math.random() * 3)])),
-    4,
+    concurrency,
   );
   const burst = await pool(
     Array.from({ length: 16 }, (_, i) => () => request([TEXTS[i % TEXTS.length]])),
-    8,
+    burstConcurrency,
   );
   const long = await request([longSegment(1800), TEXTS[0]]);
   return [
-    summarize("Microsoft Edge (concurrency 4, batches)", [...functional, long]),
-    summarize("Microsoft Edge (burst concurrency 8)", burst),
+    summarize(`Microsoft Edge (concurrency ${concurrency}, batches)`, [...functional, long]),
+    summarize(`Microsoft Edge (burst concurrency ${burstConcurrency})`, burst),
   ];
 }
 

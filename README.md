@@ -208,6 +208,20 @@ INTERLINEAR_TEST_OLLAMA_MODEL=qwen2.5:7b INTERLINEAR_TEST_GOOGLE_PROXY_PORT=7897
 ZOTERO_PLUGIN_ZOTERO_BIN_PATH="/path/to/zotero" npm run test:e2e
 ```
 
+Two load-focused commands cover the reader and the free backends:
+
+```bash
+npm run test:stress   # bounded real-endpoint load: success rate, p50/p95, 429s, alignment
+INTERLINEAR_STRESS_CONCURRENCY=2 INTERLINEAR_STRESS_BURST=2 npm run test:stress
+ZOTERO_PLUGIN_ZOTERO_BIN_PATH="/path/to/zotero" npm run test:live
+```
+
+`npm run test:live` drives a real reading-mode view through the real MyMemory
+endpoint while scrolling, so it spends the anonymous free quota and needs
+network; it is not part of CI. The integration suite also contains a 120-paragraph
+stress case that mixes a mocked backend with the real renderer, so every insert
+goes through Zotero's own layout invalidation.
+
 On Windows the path is typically `C:\Program Files\Zotero\zotero.exe`. CI runs lint, builds on Ubuntu/macOS, and executes the test suite on every push to `main`.
 
 ## License
