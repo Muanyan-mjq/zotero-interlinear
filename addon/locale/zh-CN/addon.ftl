@@ -544,6 +544,7 @@ reduce-motion-label = 减少动画
 hover-highlight-label = 鼠标悬停时联动高亮另一侧
 selection-highlight-label = 选中文字时高亮对应译文/原文
 sync-tabs-label = 同一文献的多个阅读窗口同步滚动
+follow-source-style-label = 译文跟随原文段落排版（字号、行高、缩进、对齐）
 scope-title = 内容范围
 scope-body-label = 正文段落
 scope-titles-label = 标题

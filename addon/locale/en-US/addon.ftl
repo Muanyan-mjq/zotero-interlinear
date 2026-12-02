@@ -544,6 +544,7 @@ reduce-motion-label = Reduce motion
 hover-highlight-label = Highlight the counterpart on hover
 selection-highlight-label = Highlight the matching passage on selection
 sync-tabs-label = Sync scrolling between reader tabs of the same item
+follow-source-style-label = Match translation typography to the source paragraph (size, line height, indent, alignment)
 scope-title = Content scope
 scope-body-label = Body paragraphs
 scope-titles-label = Headings

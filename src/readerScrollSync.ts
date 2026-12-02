@@ -64,6 +64,30 @@ export function targetScrollTop(
   return Math.max(0, scrollTop + target.top + progress * target.height);
 }
 
+/**
+ * Index of the block whose top is nearest the viewport top, ignoring blocks
+ * that are entirely above it. Used when the peer lacks the exact paragraph of
+ * the source pane: anchoring on the nearest block keeps both panes close,
+ * while picking the last visible block would jump to the bottom of the pane.
+ */
+export function pickNearestBlockIndex(
+  blocks: readonly { top: number; height: number }[],
+): number {
+  let best = -1;
+  let bestDistance = Infinity;
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
+    if (!block || !(block.height > 0)) continue;
+    if (block.top + block.height <= 0) continue;
+    const distance = Math.abs(block.top);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = index;
+    }
+  }
+  return best;
+}
+
 interface AnchorEntry {
   source?: HTMLElement;
   block?: HTMLElement;
@@ -178,15 +202,14 @@ function findPeerElement(state: DocState, refPath: string): HTMLElement | null {
   }
   if (index === -1) {
     // The peer may lack this exact paragraph (untranslated or filtered out);
-    // anchor on the nearest preceding block instead of jumping to the top.
-    for (let i = state.order.length - 1; i >= 0; i -= 1) {
-      const element = visibleElement(state.entries.get(state.order[i]));
-      if (!element) continue;
-      const targetRect = element.getBoundingClientRect();
-      if (targetRect.bottom <= 0) continue;
-      return element;
-    }
-    return null;
+    // anchor on the block nearest the viewport top instead of jumping to the
+    // bottom of the pane.
+    const elements = state.order.map((key) => visibleElement(state.entries.get(key)));
+    const rects = elements.map((element) =>
+      element ? element.getBoundingClientRect() : { top: 0, height: 0 },
+    );
+    const nearest = pickNearestBlockIndex(rects);
+    return nearest === -1 ? null : elements[nearest];
   }
   for (let i = index; i >= 0; i -= 1) {
     const element = visibleElement(state.entries.get(state.order[i]));

@@ -223,13 +223,18 @@ describe("startup", function () {
       const syncTabsToggle = win?.document.getElementById(
         "interlinear-sync-tabs",
       ) as HTMLInputElement | null;
+      const followSourceToggle = win?.document.getElementById(
+        "interlinear-follow-source-style",
+      ) as HTMLInputElement | null;
       assert.isTrue(hoverToggle?.checked ?? false);
       assert.isTrue(selectionToggle?.checked ?? false);
       assert.isFalse(syncTabsToggle?.checked ?? true);
+      assert.isFalse(followSourceToggle?.checked ?? true);
       for (const id of [
         "interlinear-hover-highlight-label",
         "interlinear-selection-highlight-label",
         "interlinear-sync-tabs-label",
+        "interlinear-follow-source-style-label",
       ]) {
         assert.isNotEmpty(
           win?.document
@@ -248,6 +253,16 @@ describe("startup", function () {
         assert.isTrue(Zotero.Prefs.get(hoverPref, true) as boolean);
       } finally {
         Zotero.Prefs.clear(hoverPref, true);
+      }
+      const followPref =
+        "extensions.zotero.interlinear.reader.followSourceStyle";
+      try {
+        followSourceToggle?.click();
+        assert.isTrue(Zotero.Prefs.get(followPref, true) as boolean);
+        followSourceToggle?.click();
+        assert.isFalse(Zotero.Prefs.get(followPref, true) as boolean);
+      } finally {
+        Zotero.Prefs.clear(followPref, true);
       }
       const googleBaseURL = win?.document.getElementById(
         "interlinear-google-base-url",
