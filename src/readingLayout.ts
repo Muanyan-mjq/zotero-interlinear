@@ -1,5 +1,12 @@
 import { logError } from "./utils/log";
-import { refreshSDTView } from "./zoteroCompat";
+import { captureScrollAnchor, restoreScrollAnchor } from "./readerScrollAnchor";
+import type { ScrollAnchor } from "./readerScrollAnchor";
+import {
+  getSDTViewPageIndex,
+  isPaginatedSDTDocument,
+  navigateSDTViewToPage,
+  refreshSDTView,
+} from "./zoteroCompat";
 
 interface LayoutObserver {
   refresh: () => void;
@@ -9,35 +16,90 @@ interface LayoutObserver {
 const layouts = new WeakMap<Document, LayoutObserver>();
 const activeLayouts = new Set<LayoutObserver>();
 
+/**
+ * Translating a long document inserts a block per paragraph. Every insertion
+ * invalidates Zotero's page flow and annotation geometry, so refreshing once
+ * per mutation makes the reader reflow continuously — which shows up as the
+ * scrollbar or page indicator jumping while a run is in progress. Coalesce
+ * those refreshes instead.
+ */
+const MERGE_MS = 150;
+/** Do not reflow under a moving scrollbar; wait until it settles. */
+const SCROLL_QUIET_MS = 200;
+
+interface PositionSnapshot {
+  /** Paginated layout: page to return to. */
+  page: number | null;
+  /** Continuous layout: paragraph at the viewport top. */
+  anchor: ScrollAnchor | null;
+}
+
 /** Keep Zotero's native annotation ranges/geometry in sync with inserted text. */
 export function observeReadingLayout(view: any, doc: Document): void {
   if (layouts.has(doc)) return;
   const root = doc.querySelector("#sdt-content");
-  const win = doc.defaultView;
+  const win = doc.defaultView as any;
   if (!root || !win) return;
 
   let disposed = false;
-  let frame: number | undefined;
-  const refresh = () => {
+  let timer: any = null;
+  let lastRunAt = 0;
+  // `-Infinity` so the first observation refreshes without waiting for a
+  // scroll-quiet window that never happened.
+  let lastScrollAt = -Infinity;
+
+  const snapshotPosition = (): PositionSnapshot => {
+    if (isPaginatedSDTDocument(doc)) {
+      return { page: getSDTViewPageIndex(view), anchor: null };
+    }
+    return { page: null, anchor: captureScrollAnchor(doc) };
+  };
+
+  const restorePosition = (snapshot: PositionSnapshot): void => {
+    if (snapshot.page !== null) {
+      const after = getSDTViewPageIndex(view);
+      if (after === null || after === snapshot.page) return;
+      navigateSDTViewToPage(view, snapshot.page);
+      return;
+    }
+    restoreScrollAnchor(doc, snapshot.anchor);
+  };
+
+  const run = () => {
     if (disposed) return;
     try {
       if (view?._destroyed || !root.isConnected) return;
+      lastRunAt = Date.now();
+      const snapshot = snapshotPosition();
       // This is the same path Zotero uses after a reading-mode resize. It
       // invalidates both annotation range and page-rectangle caches, then
       // synchronously redraws highlights and repositions their popups.
       if (!refreshSDTView(view)) {
         win.dispatchEvent(new (win as any).Event("resize"));
       }
+      restorePosition(snapshot);
     } catch (error) {
       logError(error as Error);
     }
   };
+
   const schedule = () => {
-    if (disposed || frame !== undefined) return;
-    frame = win.requestAnimationFrame(() => {
-      frame = undefined;
-      refresh();
-    });
+    if (disposed) return;
+    const now = Date.now();
+    const notBefore = Math.max(lastRunAt + MERGE_MS, lastScrollAt + SCROLL_QUIET_MS);
+    if (now >= notBefore) {
+      run();
+      return;
+    }
+    if (timer !== null) return;
+    timer = win.setTimeout(() => {
+      timer = null;
+      schedule();
+    }, Math.max(16, notBefore - now));
+  };
+
+  const onScroll = () => {
+    lastScrollAt = Date.now();
   };
 
   // Observe only the content, not Zotero's annotation overlay: observing the
@@ -53,15 +115,20 @@ export function observeReadingLayout(view: any, doc: Document): void {
     attributes: true,
     attributeFilter: ["style", "class", "hidden"],
   });
-  const resizes: ResizeObserver | undefined = observerWindow.ResizeObserver
-    ? new observerWindow.ResizeObserver(schedule)
-    : undefined;
-  resizes?.observe(root);
   root.addEventListener("load", schedule, true);
   doc.fonts?.addEventListener("loadingdone", schedule);
+  doc.addEventListener("scroll", onScroll, true);
 
   const observer: LayoutObserver = {
-    refresh,
+    refresh() {
+      if (disposed) return;
+      lastRunAt = Date.now();
+      if (timer !== null) {
+        win.clearTimeout(timer);
+        timer = null;
+      }
+      run();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -69,8 +136,11 @@ export function observeReadingLayout(view: any, doc: Document): void {
       activeLayouts.delete(observer);
       try {
         mutations.disconnect();
-        resizes?.disconnect();
-        if (frame !== undefined) win.cancelAnimationFrame(frame);
+        if (timer !== null) {
+          win.clearTimeout(timer);
+          timer = null;
+        }
+        doc.removeEventListener("scroll", onScroll, true);
         root.removeEventListener("load", schedule, true);
         doc.fonts?.removeEventListener("loadingdone", schedule);
         win.removeEventListener("pagehide", observer.dispose);

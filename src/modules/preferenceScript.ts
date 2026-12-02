@@ -89,6 +89,7 @@ import {
   getHoverHighlightEnabled,
   getSelectionHighlightEnabled,
   getSyncReaderTabsEnabled,
+  getFollowSourceStyleEnabled,
   getShortcut,
   getShortcutEnabled,
   getSkipLastPages,
@@ -97,6 +98,7 @@ import {
   setHoverHighlightEnabled,
   setSelectionHighlightEnabled,
   setSyncReaderTabsEnabled,
+  setFollowSourceStyleEnabled,
   setClaudeApiKey,
   setClaudeEndpoint,
   setClaudeModel,
@@ -2746,6 +2748,11 @@ function hydrateStyleControls(doc: Document, appearance: AppearanceSettings): vo
   setFormChecked(doc, "interlinear-hover-highlight", getHoverHighlightEnabled());
   setFormChecked(doc, "interlinear-selection-highlight", getSelectionHighlightEnabled());
   setFormChecked(doc, "interlinear-sync-tabs", getSyncReaderTabsEnabled());
+  setFormChecked(
+    doc,
+    "interlinear-follow-source-style",
+    getFollowSourceStyleEnabled(),
+  );
   syncStyleControlDisabled(doc);
 }
 
@@ -2772,6 +2779,15 @@ function initHighlightToggles(doc: Document): void {
       setSyncReaderTabsEnabled(
         (event.target as HTMLInputElement | null)?.checked === true,
       );
+    },
+  );
+  getElement<HTMLInputElement>(doc, "interlinear-follow-source-style")?.addEventListener(
+    "change",
+    (event) => {
+      setFollowSourceStyleEnabled(
+        (event.target as HTMLInputElement | null)?.checked === true,
+      );
+      refreshTranslationStyles();
     },
   );
 }
@@ -3649,6 +3665,7 @@ function fillAppearanceLabels(doc: Document): void {
     ["interlinear-hover-highlight-label", "hover-highlight-label"],
     ["interlinear-selection-highlight-label", "selection-highlight-label"],
     ["interlinear-sync-tabs-label", "sync-tabs-label"],
+    ["interlinear-follow-source-style-label", "follow-source-style-label"],
     ["interlinear-appearance-type-title", "appearance-type-title"],
     ["interlinear-appearance-colors-title", "appearance-colors-title"],
     ["interlinear-appearance-preview-label", "appearance-preview-label"],

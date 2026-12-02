@@ -237,6 +237,7 @@ const DISPLAY_MODE_PREF = `${BASE}.displayMode`;
 const HOVER_HIGHLIGHT_PREF = `${BASE}.reader.hoverHighlight`;
 const SELECTION_HIGHLIGHT_PREF = `${BASE}.reader.selectionHighlight`;
 const SYNC_TABS_PREF = `${BASE}.reader.syncTabs`;
+const FOLLOW_SOURCE_STYLE_PREF = `${BASE}.reader.followSourceStyle`;
 const GLOSSARY_PREF = `${BASE}.glossary`;
 
 function getStringPref(key: string, fallback: string): string {
@@ -1079,6 +1080,20 @@ export function getSyncReaderTabsEnabled(): boolean {
 
 export function setSyncReaderTabsEnabled(enabled: boolean): void {
   setBoolPref(SYNC_TABS_PREF, enabled);
+}
+
+/**
+ * Translation blocks copy the source paragraph's size, line height, indent,
+ * alignment and margins, so a translated page keeps the paper's hierarchy.
+ * Off by default: the appearance settings already control those values, and
+ * following the source would silently override a user's font size.
+ */
+export function getFollowSourceStyleEnabled(): boolean {
+  return getBoolPref(FOLLOW_SOURCE_STYLE_PREF, false);
+}
+
+export function setFollowSourceStyleEnabled(enabled: boolean): void {
+  setBoolPref(FOLLOW_SOURCE_STYLE_PREF, enabled);
 }
 
 export function getGlossaryText(): string {

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  pickNearestBlockIndex,
   pickScrollAnchor,
   targetScrollTop,
 } from "../src/readerScrollSync.ts";
@@ -46,4 +47,49 @@ test("targetScrollTop places the same progress inside the peer block", () => {
 test("targetScrollTop never returns a negative offset", () => {
   assert.equal(targetScrollTop(0, { top: 10, height: 100 }, 0), 10);
   assert.equal(targetScrollTop(0, { top: 10, height: 0 }, 0.5), 0);
+});
+
+test("pickNearestBlockIndex chooses the block nearest the viewport top", () => {
+  assert.equal(
+    pickNearestBlockIndex([
+      { top: -400, height: 200 },
+      { top: -60, height: 100 },
+      { top: 40, height: 120 },
+      { top: 600, height: 120 },
+    ]),
+    2,
+  );
+});
+
+test("pickNearestBlockIndex ignores blocks entirely above the viewport", () => {
+  assert.equal(
+    pickNearestBlockIndex([
+      { top: -500, height: 200 },
+      { top: 300, height: 100 },
+      { top: 900, height: 100 },
+    ]),
+    1,
+  );
+});
+
+test("pickNearestBlockIndex returns -1 when nothing is visible", () => {
+  assert.equal(pickNearestBlockIndex([]), -1);
+  assert.equal(
+    pickNearestBlockIndex([
+      { top: -300, height: 200 },
+      { top: -100, height: 0 },
+    ]),
+    -1,
+  );
+});
+
+test("pickNearestBlockIndex keeps the topmost block when several start on screen", () => {
+  assert.equal(
+    pickNearestBlockIndex([
+      { top: 8, height: 100 },
+      { top: 130, height: 100 },
+      { top: 260, height: 100 },
+    ]),
+    0,
+  );
 });

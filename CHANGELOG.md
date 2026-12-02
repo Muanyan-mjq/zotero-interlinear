@@ -8,6 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The pre-Interlinear history of the fork lives in the Git history and is not
 reproduced here.
 
+## [0.9.2] - 2026-12-02
+
+### Fixed
+
+- The reader viewport no longer jumps to the end of the document while
+  translations stream in. Every translated paragraph used to trigger a full
+  annotation-geometry refresh, and in paginated (column) layout that reflow
+  discarded the scroll position. Refreshes are now coalesced (one per 150 ms),
+  deferred while the scrollbar is moving (200 ms of quiet), and the reader is
+  put back on the same paragraph or page afterwards. The scrollbar stays where
+  the user left it instead of racing the layout pass.
+- Switching display modes, hiding or re-showing translations, and removing a
+  single block now keep the reader's position too, instead of only being
+  correct after the next manual scroll.
+- Split-view scroll sync no longer jumps to the bottom of the pane when the
+  peer document lacks the paragraph being scrolled. It anchors on the visible
+  block nearest the viewport top instead of the last block in the pane.
+- A resize observer that reacted to the plugin's own reflows could schedule a
+  second refresh after the layout had settled; it has been removed. Content
+  changes, image loads and font loads still trigger the coalesced refresh.
+
+### Added
+
+- **Match translation typography to the source paragraph** (Reader settings,
+  off by default). Translation blocks inherit the source paragraph's font size,
+  line height, first-line indent, alignment, margins, weight and style, so
+  headings and captions in a translated page keep the paper's hierarchy. Font
+  family and colour are deliberately not copied, so the Appearance settings
+  still control them. Values are converted to relative units, so Zotero's font
+  zoom keeps source and translation in step.
+
 ## [0.9.1] - 2026-11-19
 
 ### Added

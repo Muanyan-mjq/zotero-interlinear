@@ -12,6 +12,7 @@ import {
   getDisplayShortcut,
   getDisplayShortcutEnabled,
   getAutoTranslateOnOpen,
+  getFollowSourceStyleEnabled,
   getMaxBatchParagraphs,
   getMaxCharsPerRequest,
   getMaxConcurrent,
@@ -50,6 +51,10 @@ import {
   sanitizeModelOutput,
 } from "./translationFormat";
 import { applyGlossaryToTranslation } from "./glossary";
+import {
+  applySourceTypography,
+  readSourceTypography,
+} from "./translationStyle";
 import { getTranslationProvider } from "./providers";
 import { GoogleThrottleError } from "./providers/google";
 import { CancellationToken } from "./cancellationToken";
@@ -914,6 +919,7 @@ export function refreshDisplayModes(): void {
 /** Re-apply appearance settings to readers that are already open. */
 export function refreshTranslationStyles(): void {
   const readers = getReaders();
+  const followSource = getFollowSourceStyleEnabled();
   for (const reader of readers) {
     try {
       if (reader.type !== "pdf") continue;
@@ -924,12 +930,26 @@ export function refreshTranslationStyles(): void {
           doc.querySelectorAll(`.${TRANSLATION_CLASS}`),
         ) as HTMLElement[]) {
           block.dir = direction;
+          if (followSource) {
+            const source = findSourceBlock(doc, block.dataset.sourceRefPath || "");
+            applySourceTypography(block, readSourceTypography(source));
+          } else {
+            applySourceTypography(block, null);
+          }
         }
       }
     } catch (error) {
       logError(error as Error);
     }
   }
+}
+
+function findSourceBlock(doc: Document, refPath: string): HTMLElement | null {
+  if (!refPath) return null;
+  const escaped = refPath.replace(/["\\]/gu, "");
+  return doc.querySelector(
+    `#sdt-content [data-ref-path="${escaped}"]`,
+  ) as HTMLElement | null;
 }
 
 function isTranslatableElement(element: HTMLElement): boolean {
@@ -1050,8 +1070,13 @@ function translationDirection(): "ltr" | "rtl" {
 }
 
 function ensureTranslationBlock(doc: Document, paragraph: ReaderParagraph): HTMLDivElement | null {
+  const followSource = getFollowSourceStyleEnabled();
+  const sourceTypography = followSource
+    ? readSourceTypography(paragraph.sourceElement)
+    : null;
   if (paragraph.block?.ownerDocument === doc && paragraph.block.parentNode) {
     paragraph.block.dir = translationDirection();
+    applySourceTypography(paragraph.block, sourceTypography);
     return paragraph.block;
   }
 
@@ -1066,6 +1091,7 @@ function ensureTranslationBlock(doc: Document, paragraph: ReaderParagraph): HTML
   ) {
     source.classList.add(SOURCE_CELL_CLASS);
     sibling.dir = direction;
+    applySourceTypography(sibling, sourceTypography);
     paragraph.block = sibling;
     if (paragraph.translation && sibling.dataset.state !== "done") {
       setBlockState(sibling, "done", paragraph.translation);
@@ -1081,6 +1107,7 @@ function ensureTranslationBlock(doc: Document, paragraph: ReaderParagraph): HTML
   if (paragraph.pageIndex !== undefined) {
     block.dataset.sourcePage = String(paragraph.pageIndex + 1);
   }
+  applySourceTypography(block, sourceTypography);
 
   if (paragraph.translation) {
     setBlockState(block, "done", paragraph.translation);

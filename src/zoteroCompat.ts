@@ -162,6 +162,44 @@ export function refreshSDTView(view: any): boolean {
   return true;
 }
 
+/**
+ * Page index the SDT overlay is currently on, or null when the build does not
+ * expose `_getVisiblePageIndex` / the document has no page mapping.
+ */
+export function getSDTViewPageIndex(view: any): number | null {
+  try {
+    const value = view?._getVisiblePageIndex?.();
+    return Number.isInteger(value) && value >= 0 ? value : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Send the SDT overlay back to a page without touching its back/forward
+ * history. Used to put the reader back after a layout change reflows the
+ * columns, which otherwise looks like the view jumped to the end.
+ */
+export function navigateSDTViewToPage(view: any, pageIndex: number): boolean {
+  if (!Number.isInteger(pageIndex) || pageIndex < 0) return false;
+  if (typeof view?.navigate !== "function") return false;
+  try {
+    view.navigate({ pageIndex }, { behavior: "instant", skipHistory: true });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Whether Reading Mode currently lays the document out as CSS columns. */
+export function isPaginatedSDTDocument(doc: Document): boolean {
+  try {
+    return Boolean(doc?.body?.classList?.contains("flow-mode-paginated"));
+  } catch (_) {
+    return false;
+  }
+}
+
 /** `Zotero.Reader._readers` is the live reader registry used for reconciliation. */
 export function getReaders(): any[] {
   try {

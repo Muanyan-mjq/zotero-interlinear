@@ -264,6 +264,7 @@ export type FluentMessageId =
   | 'export-mode-reader'
   | 'export-success'
   | 'first-line-indent-label'
+  | 'follow-source-style-label'
   | 'font-auto-language-help'
   | 'font-auto-language-label'
   | 'font-chip-primary'

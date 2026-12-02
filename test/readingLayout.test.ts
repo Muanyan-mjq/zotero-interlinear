@@ -1,6 +1,6 @@
 import { assert } from "chai";
 import { cleanupReadingLayout, observeReadingLayout } from "../src/readingLayout";
-import { toggleBilingualReading, cleanupBilingualReader } from "../src/bilingualReader";
+import { toggleBilingualReading, cleanupBilingualReader, refreshTranslationStyles } from "../src/bilingualReader";
 import { clearTranslationCache } from "../src/translationCache";
 
 function nativeTest(title: string, run: () => Promise<void>): void {
@@ -186,8 +186,13 @@ describe("native Zotero reading-mode highlight layout", function () {
       assert.isAbove(alignmentError(), 40, "Without the fix, the cached highlight stays behind");
 
       observeReadingLayout(view, doc);
-      await Zotero.Promise.delay(100);
-      assert.isBelow(alignmentError(), 2, "Inserted translation must refresh native coordinates");
+      // Observation coalesces mutations into a trailing refresh; poll until
+      // the aligned geometry settles instead of assuming one frame.
+      assert.isBelow(
+        await settledAlignment(2500),
+        2,
+        "Inserted translation must refresh native coordinates",
+      );
 
       block.style.height = "auto";
       block.textContent = "译文第一行\n译文第二行\n译文第三行\n译文第四行";
@@ -270,6 +275,59 @@ describe("native Zotero reading-mode highlight layout", function () {
     } finally {
       cleanupReadingLayout(doc);
       view._handleViewUpdate = original;
+    }
+  });
+
+  nativeTest("restores the page after a paginated layout refresh", async function () {
+    const originalGetPage = view._getVisiblePageIndex;
+    const originalNavigate = view.navigate;
+    let reads = 0;
+    const navigations: number[] = [];
+    // First read is the pre-refresh snapshot, later reads are the post-reflow
+    // position. A real column reflow can move the visible page.
+    view._getVisiblePageIndex = () => (reads++ === 0 ? 3 : 5);
+    view.navigate = (location: any) => {
+      if (Number.isInteger(location?.pageIndex)) navigations.push(location.pageIndex);
+    };
+    doc.body.classList.add("flow-mode-paginated");
+    try {
+      observeReadingLayout(view, doc);
+      await Zotero.Promise.delay(400);
+      assert.deepEqual(
+        navigations,
+        [3],
+        "A reflow must send the paginated reader back to the page it was on",
+      );
+    } finally {
+      doc.body.classList.remove("flow-mode-paginated");
+      cleanupReadingLayout(doc);
+      view._getVisiblePageIndex = originalGetPage;
+      view.navigate = originalNavigate;
+    }
+  });
+
+  nativeTest("copies source typography onto translation blocks when enabled", async function () {
+    const pref = "extensions.zotero.interlinear.reader.followSourceStyle";
+    const source = doc.querySelector('[data-ref-path="0"]') as HTMLElement;
+    const block = doc.createElement("div");
+    block.className = "interlinear-translation";
+    block.dataset.sourceRefPath = "0";
+    block.textContent = "译文";
+    source.after(block);
+    try {
+      Zotero.Prefs.set(pref, true, true);
+      refreshTranslationStyles();
+      assert.isNotEmpty(block.style.fontSize, "Font size must follow the source");
+      assert.isNotEmpty(block.style.lineHeight, "Line height must follow the source");
+      assert.isNotEmpty(block.style.textAlign, "Alignment must follow the source");
+
+      Zotero.Prefs.set(pref, false, true);
+      refreshTranslationStyles();
+      assert.equal(block.style.fontSize, "", "Turning the switch off clears inline typography");
+    } finally {
+      block.remove();
+      Zotero.Prefs.clear(pref, true);
+      refreshTranslationStyles();
     }
   });
 
