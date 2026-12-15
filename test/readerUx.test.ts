@@ -426,27 +426,102 @@ async function probeDualView(): Promise<void> {
       throw new Error(`split button state wrong: ${JSON.stringify(state)}`);
     }
 
+    const sources = Array.from(firstContent.querySelectorAll<HTMLElement>("p[data-ref-path]"));
+    const translations = sources.map((source) =>
+      secondContent.querySelector<HTMLElement>(
+        `.interlinear-translation[data-source-ref-path="${source.dataset.refPath}"]`,
+      )!,
+    );
+    const checkRows = () => {
+      sources.forEach((source, i) => {
+        const delta = source.getBoundingClientRect().top - translations[i].getBoundingClientRect().top;
+        assert.isAtMost(Math.abs(delta), 1, `split row ${i} drifted by ${delta}px`);
+      });
+    };
+    checkRows();
+    // A short footnote followed by a translation that wraps into many lines.
+    // Both panes must be allowed to grow, and then shrink on a later reflow.
+    translations[0].textContent = "同等贡献。";
+    translations[1].style.marginBottom = "47px";
+    translations[1].textContent = longTranslation.repeat(2);
+    await Zotero.Promise.delay(450);
+    checkRows();
+    const tallTop = sources[2].getBoundingClientRect().top;
+    translations[1].textContent = "通讯作者。";
+    await Zotero.Promise.delay(450);
+    checkRows();
+    assert.isBelow(sources[2].getBoundingClientRect().top, tallTop);
+
     for (const frame of [first, second]) {
       const view = frame.win;
       view.requestAnimationFrame = (callback: any) =>
         view.setTimeout(() => callback(0), 16);
       view.cancelAnimationFrame = (handle: any) => view.clearTimeout(handle);
     }
-    first.doc.defaultView.scrollTo(0, 900);
+    const thirdTop = sources[2].getBoundingClientRect().top + first.win.scrollY;
+    first.doc.defaultView.scrollTo(0, thirdTop + 100);
     await Zotero.Promise.delay(40);
     first.doc.dispatchEvent(
       new (first.doc.defaultView as any).Event("scroll", { bubbles: true }),
     );
     await Zotero.Promise.delay(160);
     const peerTop = topVisibleRef(second.doc);
+    checkRows();
     if (peerTop !== "2") {
       throw new Error(
         `sync put paragraph ${peerTop} on top (scrollY=${second.doc.defaultView.scrollY})`,
       );
     }
 
+    const scroll = (frame: typeof first, delta: number) => {
+      frame.win.scrollBy(0, delta);
+      frame.doc.dispatchEvent(new frame.win.Event("scroll", { bubbles: true }));
+    };
+    // Switch sides before an echo of the first scroll is delivered.
+    const initial = first.win.scrollY;
+    const secondInitial = second.win.scrollY;
+    scroll(first, 75);
+    assert.closeTo(second.win.scrollY, secondInitial + 75, 1);
+    checkRows();
+    scroll(second, -60);
+    assert.closeTo(first.win.scrollY, initial + 15, 1);
+    const readingTop = sources[2].getBoundingClientRect().top;
+    translations[0].textContent = longTranslation.repeat(2);
+    await Zotero.Promise.delay(500);
+    assert.closeTo(
+      sources[2].getBoundingClientRect().top,
+      readingTop,
+      1,
+      "growth moved the reader",
+    );
+    translations[0].textContent = "短译文。";
+    await Zotero.Promise.delay(500);
+    assert.closeTo(
+      sources[2].getBoundingClientRect().top,
+      readingTop,
+      1,
+      "shrink moved the reader",
+    );
+    checkRows();
+
+    first.win.scrollTo(0, first.doc.scrollingElement!.scrollHeight);
+    await Zotero.Promise.delay(250);
+    const bottom = first.win.scrollY;
+    assert.isAbove(bottom, thirdTop);
+    // Recalculating unchanged geometry briefly removes the extra row heights.
+    translations[2].append(second.doc.createElement("span"));
+    await Zotero.Promise.delay(400);
+    assert.closeTo(first.win.scrollY, bottom, 1, "remeasuring jumped away from the end");
+
     button.click();
     await Zotero.Promise.delay(500);
+    assert.equal(
+      first.doc.documentElement!.getAttribute("style")?.includes("overflow-anchor") || false,
+      false,
+    );
+    for (const element of [...sources, ...translations]) {
+      assert.equal(element.style.minHeight, "", "split sizing survived teardown");
+    }
     const after = {
       aLock: firstContent?.dataset.interlinearDisplayLock,
       pressed: button.getAttribute("aria-pressed"),
@@ -664,7 +739,10 @@ async function probeMasking(): Promise<void> {
 }
 
 /** Minimal single-page PDF so real split-view does not need a fixture library. */
-function splitFixturePDF(): string {  const stream = "BT /F1 12 Tf 50 700 Td (Real split view fixture.) Tj ET";
+function splitFixturePDF(): string {
+  const stream =
+    "BT /F1 12 Tf 50 700 Td (Real split view fixture.) Tj ET " +
+    "50 500 225 86 re S BT /F1 12 Tf 55 540 Td (Crawler to Selector) Tj ET";
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -711,10 +789,25 @@ async function probeRealSplit(): Promise<void> {
 
     const structure = {
       metadata: { processor: { type: "pdf" }, languages: ["en"] },
-      catalog: { outline: [], pages: [] },
+      catalog: { outline: [], pages: [{ viewRect: [0, 0, 612, 792] }] },
       content: [
         { type: "paragraph", content: [{ text: "First paragraph of the split fixture." }] },
         { type: "paragraph", content: [{ text: "Second paragraph of the split fixture." }] },
+        {
+          type: "paragraph",
+          content: [{ text: "Crawler to Selector" }],
+          anchor: { pageRects: [[0, 55, 505, 270, 581]] },
+        },
+        {
+          type: "caption",
+          content: [{ text: "Figure 1: Search workflow." }],
+          anchor: { pageRects: [[0, 50, 480, 275, 492]] },
+        },
+        {
+          type: "math",
+          content: [{ text: "x = y" }],
+          anchor: { pageRects: [[0, 50, 693, 205, 712]] },
+        },
       ],
     };
     internal._sdt = Components.utils.cloneInto(
@@ -860,6 +953,8 @@ async function probeRealSplit(): Promise<void> {
     }
     if (!button) throw new Error("the split button never rendered in the real reader toolbar");
 
+    primary.zoomReset();
+    primary.zoomIn();
     button.click();
     const splitDeadline = Date.now() + 25000;
     let secondary: Document | null = null;
@@ -895,6 +990,78 @@ async function probeRealSplit(): Promise<void> {
       throw new Error("the secondary pane is not in target-only display mode");
     }
 
+    const secondaryView = internal._secondarySDTView;
+    const verifyZoom = async (expected: number) => {
+      await Zotero.Promise.delay(80);
+      const rendered = primaryDoc.querySelector("#sdt-content")!.currentCSSZoom;
+      for (const view of [primary, secondaryView]) {
+        assert.closeTo(view.scale, expected, 0.00001, "native zoom in both panes");
+        const doc = view._iframeDocument;
+        assert.equal(doc.documentElement.style.getPropertyValue("--scale"), expected.toFixed(3));
+        // Gecko can quantize the rendered scale (e.g. 90% becomes 0.90625).
+        assert.equal(doc.querySelector("#sdt-content").currentCSSZoom, rendered);
+      }
+    };
+    await verifyZoom(1.1);
+    primary.zoomReset();
+    await verifyZoom(1);
+    primary.zoomOut();
+    await verifyZoom(0.9);
+    secondaryView.zoomIn();
+    secondaryView.zoomIn();
+    await verifyZoom(1.1);
+    primary.zoomBy(0.15);
+    await verifyZoom(1.25);
+    secondaryView.zoomReset();
+    await verifyZoom(1);
+
+    const imageDeadline = Date.now() + 5000;
+    while (!secondary.querySelector(".interlinear-figure img") && Date.now() < imageDeadline) {
+      await Zotero.Promise.delay(100);
+    }
+    for (const pane of [primaryDoc, secondary]) {
+      const image = pane.querySelector(".interlinear-figure img") as HTMLImageElement | null;
+      if (!image?.naturalWidth || !image.getBoundingClientRect().height) {
+        throw new Error("the diagram was not rendered from the original PDF in both panes");
+      }
+      const labels = pane.querySelector('p[data-ref-path="2"]');
+      if (!labels || labels.getBoundingClientRect().height > 0) {
+        throw new Error("loose labels must not repeat below the recovered diagram");
+      }
+    }
+
+    // A failed native formula crop can be retried using the successful peer.
+    const formulaSelector = 'figure.sdt-source-crop[data-ref-path="4"]';
+    const formula = primaryDoc.querySelector(formulaSelector) as HTMLElement;
+    const peerFormula = secondary.querySelector(formulaSelector) as HTMLElement;
+    const deadline = Date.now() + 5000;
+    while (formula.dataset.sourceCropState !== "loaded" && Date.now() < deadline) {
+      await Zotero.Promise.delay(50);
+    }
+    assert.equal(formula.dataset.sourceCropState, "loaded");
+    const peerImage = peerFormula.querySelector("img")!;
+    peerImage.removeAttribute("src");
+    peerFormula.dataset.sourceCropState = "unavailable";
+    await Zotero.Promise.delay(300);
+    assert.equal(peerFormula.dataset.sourceCropState, "loaded");
+    assert.isAbove(peerImage.naturalWidth, 0);
+    assert.equal(peerImage.src, formula.querySelector("img")!.src);
+
+    // When neither pane has a usable image, re-render once from the PDF.
+    for (const element of [formula, peerFormula]) {
+      element.querySelector("img")!.removeAttribute("src");
+      element.dataset.sourceCropState = "unavailable";
+    }
+    const retryDeadline = Date.now() + 3000;
+    while (Date.now() < retryDeadline) {
+      if ([formula, peerFormula].every((el) => el.dataset.sourceCropState === "loaded")) break;
+      await Zotero.Promise.delay(50);
+    }
+    for (const element of [formula, peerFormula]) {
+      assert.equal(element.dataset.sourceCropState, "loaded");
+      assert.isAbove(element.querySelector("img")!.naturalWidth, 0);
+    }
+
     // The translation pane must keep visual blocks (page crops, tables,
     // formulas) even though ordinary source paragraphs are hidden.
     const secondaryWindow: any = secondary.defaultView;
@@ -924,6 +1091,7 @@ async function probeRealSplit(): Promise<void> {
       await Zotero.Promise.delay(200);
     }
     if (internal._state?.splitType) throw new Error("the split never closed");
+    if (primaryDoc.querySelector(".interlinear-figure")) throw new Error("the crop survived teardown");
   } finally {
     if (reader) cleanupBilingualReader(reader);
     (Zotero.HTTP as any).request = previousRequest;

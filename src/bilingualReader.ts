@@ -100,6 +100,7 @@ import {
   type ToggleTransition,
 } from "./readerToggle";
 import { whenSecretsReady } from "./secrets";
+import { findFigureCrops, shareNativeCrop, singleRect } from "./readerFigures";
 import {
   getActiveSDTView,
   getInternalReader,
@@ -109,6 +110,8 @@ import {
   getSDTViewDocument,
   getSDTViewForDocument,
   getSDTViews,
+  matchSDTZoom,
+  renderFigureCrop,
   setReadingMode,
   setReadingModePageWidth,
   disableSplitView,
@@ -681,6 +684,22 @@ ${buildTranslationCSS(TRANSLATION_CLASS, appearance, "reader", {
   targetLanguage: getTargetLanguage(),
 })}
 ${buildDisplayModeCSS(TRANSLATION_CLASS, SOURCE_CELL_CLASS, appearance.paragraphSpacing)}
+    #sdt-content .interlinear-figure {
+      display: block;
+      margin: 0 auto 0.75em;
+      break-inside: avoid;
+    }
+    #sdt-content .interlinear-figure img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: auto;
+      background: white;
+    }
+    #sdt-content .interlinear-figure-labels + p[data-ref-path],
+    #sdt-content .interlinear-figure-labels + p[data-ref-path] + .${TRANSLATION_CLASS} {
+      display: none;
+    }
     #sdt-content[data-interlinear-hidden="true"] .${TRANSLATION_CLASS} {
       display: none;
     }
@@ -1494,7 +1513,7 @@ function unregisterTabScrollSync(reader: any, doc: Document): void {
   const itemID = Number(reader?.itemID || 0);
   const entry = itemID ? tabSyncs.get(itemID) : null;
   if (!itemID || !entry) return;
-  entry.docs.delete(doc);
+  if (!entry.docs.delete(doc)) return;
   entry.handle?.stop?.();
   entry.handle = null;
   if (entry.docs.size < 2) return;
@@ -2558,18 +2577,99 @@ function mirrorAllTranslations(from: Document, to: Document, overwrite = false):
   return changed;
 }
 
-/** Watch `data-state` changes only, so a run fills the target pane live. */
-function startDualMirror(state: DualViewState): void {
+/** Only replace loose diagram labels once the native PDF crop decodes in both panes. */
+async function showSplitFigures(reader: any, state: DualViewState): Promise<void> {
+  for (const crop of findFigureCrops(getSDTStructure(reader))) {
+    if (dualViews.get(reader) !== state) return;
+    const tag = crop.replacesLabels ? "p" : "figcaption";
+    const nodes = state.docs.map((doc) =>
+      doc.querySelector(`#sdt-content ${tag}[data-ref-path="${crop.ref}"]`),
+    );
+    if (
+      nodes.some(
+        (node) =>
+          !node ||
+          node.closest("figure,table") ||
+          node.querySelector("img,figure,table,svg,canvas"),
+      )
+    )
+      continue;
+    try {
+      const url = await renderFigureCrop(reader, crop.page, crop.rect);
+      if (!url || dualViews.get(reader) !== state) continue;
+      const figures = await Promise.all(
+        state.docs.map(async (doc, index) => {
+          const figure = doc.createElement("div");
+          figure.className = "interlinear-figure";
+          if (crop.replacesLabels) figure.classList.add("interlinear-figure-labels");
+          const image = doc.createElement("img");
+          image.alt = crop.replacesLabels ? nodes[index]?.textContent || "" : "";
+          image.src = url;
+          await image.decode();
+          figure.append(image);
+          return figure;
+        }),
+      );
+      if (dualViews.get(reader) !== state || nodes.some((node) => !node?.isConnected)) return;
+      nodes.forEach((node, index) => node?.before(figures[index]));
+    } catch (error) {
+      // Never remove the original labels if the renderer or image decoder failed.
+      if (dualViews.get(reader) === state) logError(error as Error);
+    }
+  }
+}
+
+/** Mirror a batch before measuring the two panes in their final layout. */
+function startDualMirror(reader: any, state: DualViewState): void {
   const win = Zotero.getMainWindow() as any;
   if (typeof win?.MutationObserver !== "function") return;
 
+  const active = () => dualViews.get(reader) === state;
+  const views = state.docs.map((doc) => getSDTViewForDocument(reader, doc));
+  // Zotero updates the root --scale variable for toolbar, keyboard and
+  // trackpad zoom. Listen to the result instead of intercepting input events.
+  const mirrorZoom = (index: number) => {
+    if (!active()) return;
+    try {
+      if (matchSDTZoom(views[index], views[1 - index])) {
+        state.sync.resync(state.docs[index]);
+      }
+    } catch (error) {
+      logError(error as Error);
+    }
+  };
+  mirrorZoom(0);
+  state.docs.forEach((doc, index) => {
+    if (!doc.documentElement) return;
+    const zoom = new win.MutationObserver(() => mirrorZoom(index));
+    zoom.observe(doc.documentElement, { attributes: true, attributeFilter: ["style"] });
+    state.observers.push(zoom);
+  });
+  const retried = new Set<number>();
+  const retryCrop = async (ref: number) => {
+    if (!active() || retried.has(ref)) return null;
+    const bounds = singleRect(getSDTStructure(reader)?.content?.[ref]);
+    if (!bounds) return null;
+    retried.add(ref);
+    return renderFigureCrop(reader, bounds[0], bounds.slice(1));
+  };
+  let lastScrollAt = 0;
+  const onScroll = () => {
+    lastScrollAt = Date.now();
+  };
   const pending = new Set<string>();
-  let scheduled = false;
   const flush = () => {
-    scheduled = false;
+    state.timer = null;
+    if (!active()) return;
+    // Keep the scroll path cheap. Re-measure the whole document once the
+    // current gesture has settled, including the trackpad's momentum phase.
+    const remaining = 100 - (Date.now() - lastScrollAt);
+    if (remaining > 0) {
+      state.timer = setTimeout(flush, remaining);
+      return;
+    }
     const refs = Array.from(pending);
     pending.clear();
-    if (!refs.length) return;
     for (const from of state.docs) {
       for (const refPath of refs) {
         for (const to of state.docs) {
@@ -2577,12 +2677,34 @@ function startDualMirror(state: DualViewState): void {
         }
       }
     }
-    for (const doc of state.docs) refreshReadingLayout(doc);
+    state.sync.resync();
+    if (refs.length) {
+      for (const doc of state.docs) refreshReadingLayout(doc);
+    }
+  };
+  const schedule = () => {
+    if (!state.timer) state.timer = setTimeout(flush, 150);
   };
 
+  const resize = win.ResizeObserver && new win.ResizeObserver(schedule);
+  if (resize) state.observers.push(resize);
   for (const from of state.docs) {
+    const other = state.docs[0] === from ? state.docs[1] : state.docs[0];
+    const share = (figure: HTMLElement) => {
+      void shareNativeCrop(figure, other, active, retryCrop).catch((error) => {
+        if (active()) logError(error);
+      });
+    };
     const observer = new win.MutationObserver((mutations: any[]) => {
+      let changed = false;
       for (const mutation of mutations) {
+        if (mutation.attributeName === "data-source-crop-state") {
+          // The native placeholder already has its dimensions. Updating its
+          // pixels does not require measuring every paragraph again.
+          share(mutation.target);
+          continue;
+        }
+        changed = true;
         if (mutation.type === "attributes") {
           const element = mutation.target as HTMLElement;
           const block = element?.classList?.contains?.(TRANSLATION_CLASS)
@@ -2599,9 +2721,7 @@ function startDualMirror(state: DualViewState): void {
           }
         }
       }
-      if (!pending.size || scheduled) return;
-      scheduled = true;
-      state.timer = setTimeout(flush, 150);
+      if (changed) schedule();
     });
     const root = from.querySelector("#sdt-content");
     if (!root) continue;
@@ -2609,9 +2729,23 @@ function startDualMirror(state: DualViewState): void {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-state"],
+      attributeFilter: [
+        "data-state",
+        "data-interlinear-hidden",
+        "data-interlinear-display",
+        "data-source-crop-state",
+      ],
     });
+    if (from.body) observer.observe(from.body, { attributes: true, attributeFilter: ["class"] });
+    resize?.observe(root);
     state.observers.push(observer);
+    from.addEventListener("scroll", onScroll, true);
+    state.observers.push({ disconnect: () => from.removeEventListener("scroll", onScroll, true) });
+    for (const figure of root.querySelectorAll<HTMLElement>(
+      'figure.sdt-source-crop:is([data-source-crop-state="loaded"], [data-source-crop-state="unavailable"])',
+    )) {
+      share(figure);
+    }
   }
 }
 
@@ -2655,6 +2789,9 @@ function teardownDualView(reader: any): DualViewState | null {
     }
   }
   if (state.timer) clearTimeout(state.timer);
+  for (const doc of state.docs) {
+    for (const node of doc.querySelectorAll("#sdt-content .interlinear-figure")) node.remove();
+  }
   return state;
 }
 
@@ -2663,6 +2800,8 @@ function disableDualView(reader: any, toolbarDoc?: Document): void {
   if (!state) return;
   for (const doc of state.docs) unlockDisplayMode(doc);
   if (state.createdSplit) void disableSplitView(reader);
+  registerTabScrollSync(reader, state.docs[0]);
+  if (!state.createdSplit) registerTabScrollSync(reader, state.docs[1]);
   updateDualButtonState(reader, toolbarDoc);
 }
 
@@ -2684,7 +2823,18 @@ async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void>
   }
 
   const docs = result.docs.slice(0, 2);
+  const state: DualViewState = {
+    docs,
+    sync: createScrollSync(docs, { alignParagraphs: true }),
+    observers: [],
+    createdSplit: result.created,
+    timer: null,
+  };
+  dualViews.set(reader, state);
+  // Exclude both panes before attaching interactions. Otherwise the optional
+  // same-attachment tab sync can fight the dedicated split scroll handler.
   for (const doc of docs) {
+    unregisterTabScrollSync(reader, doc);
     installStyles(doc);
     ensureReaderInteractions(reader, doc);
     observeReadingLayout(getSDTViewForDocument(reader, doc), doc);
@@ -2693,15 +2843,6 @@ async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void>
   }
   focusSplitView(reader, true);
 
-  const state: DualViewState = {
-    docs,
-    sync: createScrollSync(docs),
-    observers: [],
-    createdSplit: result.created,
-    timer: null,
-  };
-  dualViews.set(reader, state);
-
   const source =
     countDoneBlocks(docs[0]) >= countDoneBlocks(docs[1]) ? docs[0] : docs[1];
   const target = docs[0] === source ? docs[1] : docs[0];
@@ -2709,8 +2850,9 @@ async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void>
 
   lockDisplayMode(docs[0], "source-only");
   lockDisplayMode(docs[1], "target-only");
-  startDualMirror(state);
+  startDualMirror(reader, state);
   state.sync.start();
+  void showSplitFigures(reader, state).catch(logError);
 
   const toggleState = getToggleState(reader);
   if (toggleState === "empty") {

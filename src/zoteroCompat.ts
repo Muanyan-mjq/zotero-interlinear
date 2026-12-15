@@ -19,6 +19,21 @@ export function getInternalReader(reader: any): any {
   return reader?._internalReader || reader;
 }
 
+/** Use the same local PDF renderer as Zotero's native reading-mode crops. */
+export async function renderFigureCrop(
+  reader: any,
+  page: number,
+  rect: number[],
+): Promise<string | null> {
+  const renderer = getInternalReader(reader)?._primaryView?._pdfRenderer;
+  const frame = getReaderFrameWindow(reader);
+  if (!frame || typeof renderer?.renderRegionCrops !== "function") return null;
+  const regions = Components.utils.cloneInto([rect], frame);
+  const images = await renderer.renderRegionCrops(page, regions);
+  const image = images?.[0];
+  return typeof image === "string" && image.startsWith("data:image/png;base64,") ? image : null;
+}
+
 /** Zotero tracks which of the two SDT views is active in `_lastViewPrimary`. */
 export function isPrimaryView(internal: any): boolean {
   if (!internal) return true;
@@ -55,6 +70,21 @@ export function getSDTViewForDocument(reader: any, doc: Document): any {
     if (getSDTViewDocument(view) === doc) return view;
   }
   return getActiveSDTView(reader);
+}
+
+/** Match the reading-mode zoom through Zotero so buttons, gestures and the
+ * saved view state all use the same scale. An echoed change is a no-op. */
+export function matchSDTZoom(source: any, target: any): boolean {
+  const scale = source?.scale;
+  const current = target?.scale;
+  if (!Number.isFinite(scale) || !Number.isFinite(current) || scale <= 0 || current <= 0) {
+    return false;
+  }
+  const delta = scale - current;
+  if (Math.abs(delta) < 0.000001 || typeof target.zoomBy !== "function") return false;
+  if (scale === 1 && typeof target.zoomReset === "function") target.zoomReset();
+  else target.zoomBy(delta);
+  return true;
 }
 
 /** Whether the reader currently shows two panes. */
