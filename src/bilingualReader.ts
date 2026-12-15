@@ -100,6 +100,7 @@ import {
   type ToggleTransition,
 } from "./readerToggle";
 import { whenSecretsReady } from "./secrets";
+import { restoreReaderHeadings } from "./readerHeadings";
 import {
   getActiveSDTView,
   getInternalReader,
@@ -111,6 +112,7 @@ import {
   getSDTViews,
   setReadingMode,
   setReadingModePageWidth,
+  updateReaderHeadings,
   disableSplitView,
   enableSplitView,
   focusSplitView,
@@ -681,6 +683,18 @@ ${buildTranslationCSS(TRANSLATION_CLASS, appearance, "reader", {
   targetLanguage: getTargetLanguage(),
 })}
 ${buildDisplayModeCSS(TRANSLATION_CLASS, SOURCE_CELL_CLASS, appearance.paragraphSpacing)}
+    #sdt-content h2.interlinear-recovered-heading + .${TRANSLATION_CLASS}[data-state="done"] {
+      font-weight: bold;
+    }
+    /* Zotero jumps to the source ID even when the translation pane has focus.
+       Keep a zero-height target at the translated title instead of display:none. */
+    #sdt-content[data-interlinear-display="target-only"] h2.interlinear-recovered-heading.${SOURCE_CELL_CLASS} {
+      display: block;
+      height: 0;
+      margin: 0;
+      overflow: hidden;
+      visibility: hidden;
+    }
     #sdt-content[data-interlinear-hidden="true"] .${TRANSLATION_CLASS} {
       display: none;
     }
@@ -1402,6 +1416,14 @@ function ensureReaderInteractions(reader: any, doc: Document): void {
     }
   }
 
+  // Recover titles before the translation scope and split anchors are collected.
+  try {
+    const view = getSDTViewForDocument(reader, doc);
+    const headings = restoreReaderHeadings(doc, getSDTStructure(reader));
+    if (headings.length) updateReaderHeadings(reader, view, headings);
+  } catch (error) {
+    logError(error as Error);
+  }
   highlighter.register(doc);
   documentHighlighters.set(doc, highlighter);
 
@@ -2879,7 +2901,13 @@ export function cleanupBilingualReader(reader: any): void {
   for (const view of getSDTViews(reader)) {
     try {
       const doc = getSDTViewDocument(view);
-      if (doc) clearTranslations(doc);
+      if (!doc) continue;
+      clearTranslations(doc);
+      const headings = doc.querySelectorAll("#sdt-content h2.interlinear-recovered-heading");
+      if (headings.length) {
+        for (const heading of headings) heading.remove();
+        updateReaderHeadings(reader, view, []);
+      }
     } catch (_) {
       // A split view's iframe may already have been destroyed.
     }

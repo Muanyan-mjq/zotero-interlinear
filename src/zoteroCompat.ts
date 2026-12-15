@@ -14,6 +14,8 @@
 //
 // Version-sensitive notes are kept next to each accessor.
 
+import type { MissingHeading } from "./readerHeadings";
+
 /** `reader._internalReader` is the reader view object; older builds return it directly. */
 export function getInternalReader(reader: any): any {
   return reader?._internalReader || reader;
@@ -55,6 +57,25 @@ export function getSDTViewForDocument(reader: any, doc: Document): any {
     if (getSDTViewDocument(view) === doc) return view;
   }
   return getActiveSDTView(reader);
+}
+
+/** Update only the live reading-mode outline, keeping native items (including
+ * expansion state) and leaving Zotero's cached structure and PDF outline intact. */
+export function updateReaderHeadings(reader: any, view: any, headings: MissingHeading[]): void {
+  const frame = getReaderFrameWindow(reader);
+  const outline = getInternalReader(reader)?._state?.outline;
+  if (!frame || !Array.isArray(outline) || typeof view?._options?.onSetOutline !== "function")
+    return;
+  const items = outline.filter((item: any) => !item?.interlinearRecovered);
+  for (const heading of headings) {
+    const index = items.findIndex((item: any) => item?.location?.href === "#sdt-" + heading.nextRef);
+    const href = "#sdt-" + heading.ref;
+    if (index < 0 || items.some((item: any) => item?.location?.href === href)) continue;
+    items.splice(index, 0, { title: heading.title, location: { href }, interlinearRecovered: true });
+  }
+  if (items.length !== outline.length) {
+    view._options.onSetOutline(Components.utils.cloneInto(items, frame));
+  }
 }
 
 /** Whether the reader currently shows two panes. */
