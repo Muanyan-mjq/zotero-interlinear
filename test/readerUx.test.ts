@@ -1082,7 +1082,11 @@ catalog: {
     peerImage.removeAttribute("src");
     peerFormula.dataset.sourceCropState = "unavailable";
     await Zotero.Promise.delay(300);
-    assert.equal(peerFormula.dataset.sourceCropState, "loaded");
+    assert.equal(
+      peerFormula.dataset.sourceCropState,
+      "loaded",
+      `peer crop after sharing (primary=${formula.dataset.sourceCropState}, secondary=${peerFormula.dataset.sourceCropState})`,
+    );
     assert.isAbove(peerImage.naturalWidth, 0);
     assert.equal(peerImage.src, formula.querySelector("img")!.src);
 
@@ -1097,7 +1101,11 @@ catalog: {
       await Zotero.Promise.delay(50);
     }
     for (const element of [formula, peerFormula]) {
-      assert.equal(element.dataset.sourceCropState, "loaded");
+      assert.equal(
+        element.dataset.sourceCropState,
+        "loaded",
+        `retried crop (primary=${formula.dataset.sourceCropState}, secondary=${peerFormula.dataset.sourceCropState}, ref=${element.dataset.refPath})`,
+      );
       assert.isAbove(element.querySelector("img")!.naturalWidth, 0);
     }
 

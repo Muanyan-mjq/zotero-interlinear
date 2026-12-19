@@ -2667,13 +2667,20 @@ function startDualMirror(reader: any, state: DualViewState): void {
     zoom.observe(doc.documentElement, { attributes: true, attributeFilter: ["style"] });
     state.observers.push(zoom);
   });
-  const retried = new Set<number>();
+  // Track in-flight retries only. A crop that already succeeded once can fail
+  // again after a later reflow, and the observer only mutates state when a
+  // render actually runs, so a permanent one-shot guard is too strict.
+  const retrying = new Set<number>();
   const retryCrop = async (ref: number) => {
-    if (!active() || retried.has(ref)) return null;
+    if (!active() || retrying.has(ref)) return null;
     const bounds = singleRect(getSDTStructure(reader)?.content?.[ref]);
     if (!bounds) return null;
-    retried.add(ref);
-    return renderFigureCrop(reader, bounds[0], bounds.slice(1));
+    retrying.add(ref);
+    try {
+      return await renderFigureCrop(reader, bounds[0], bounds.slice(1));
+    } finally {
+      retrying.delete(ref);
+    }
   };
   let lastScrollAt = 0;
   const onScroll = () => {
