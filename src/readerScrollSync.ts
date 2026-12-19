@@ -12,6 +12,7 @@ const SOURCE_SELECTOR = [
   "h5[data-ref-path]",
   "h6[data-ref-path]",
   "li[data-ref-path]",
+  "figure.sdt-source-crop[data-ref-path]",
   "figcaption[data-ref-path]",
   "aside.sdt-note[data-ref-path]",
 ].join(",");
@@ -36,6 +37,8 @@ export interface ScrollSyncHandle {
 
 export interface ScrollSyncOptions {
   suppressionMs?: number;
+  /** Only the dedicated source/translation split shares a physical layout. */
+  alignParagraphs?: boolean;
 }
 
 /**
@@ -164,7 +167,10 @@ function collectAnchors(doc: Document): {
     const element = node as HTMLElement;
     const refPath = element.dataset.refPath;
     if (!refPath) continue;
-    entryFor(refPath).source = element;
+    const figure = element.previousElementSibling;
+    entryFor(refPath).source = figure?.classList.contains("interlinear-figure-labels")
+      ? figure as HTMLElement
+      : element;
   }
   for (const node of Array.from(content.querySelectorAll("[data-source-ref-path]"))) {
     const element = node as HTMLElement;
@@ -185,6 +191,102 @@ function visibleElement(entry: AnchorEntry | undefined): HTMLElement | null {
     if (rect.height > 0 && rect.width > 0) return element;
   }
   return null;
+}
+
+interface SplitAlignment {
+  offset: number;
+  zoom: number;
+  starts: { refPath: string; top: number }[];
+  restore(): void;
+}
+
+/** DOM rectangles include CSS zoom, but min-height is set in unscaled pixels. */
+function contentZoom(doc: Document): number {
+  const root = doc.querySelector("#sdt-content");
+  if (!root) return 1;
+  const zoom = Number(root.currentCSSZoom ?? getWindow(doc)?.getComputedStyle(root).zoom);
+  return Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+}
+
+/**
+ * Match the distance between paragraph starts, including collapsed margins,
+ * footnotes and intervening figures. Matching just the text heights lets a
+ * few pixels of extra spacing accumulate at every paragraph.
+ */
+function alignSplitRows(left: DocState, right: DocState): SplitAlignment | undefined {
+  for (const state of [left, right]) Object.assign(state, collectAnchors(state.doc));
+  const rows: {
+    refPath: string;
+    left: HTMLElement;
+    right: HTMLElement;
+    leftRect: DOMRect;
+    rightRect: DOMRect;
+  }[] = [];
+  for (const key of left.order) {
+    const source = visibleElement(left.entries.get(key));
+    const target = visibleElement(right.entries.get(key));
+    if (!source || !target) continue;
+    // Nested paragraphs in a note or list must not count the same gap twice.
+    const previous = rows.at(-1);
+    if (previous?.left.contains(source) || previous?.right.contains(target)) continue;
+    rows.push({
+      refPath: key,
+      left: source,
+      right: target,
+      leftRect: source.getBoundingClientRect(),
+      rightRect: target.getBoundingClientRect(),
+    });
+  }
+
+  if (!rows.length) return;
+  const leftZoom = contentZoom(left.doc);
+  const rightZoom = contentZoom(right.doc);
+  const offset =
+    getScrollTop(right.doc) +
+    rows[0].rightRect.top -
+    (getScrollTop(left.doc) + rows[0].leftRect.top);
+
+  // Read all geometry before writing styles. Computed height uses the element's
+  // own box-sizing, so min-height also works for padded translation cards.
+  const changes: { element: HTMLElement; height: number; value: string; priority: string }[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const { left: source, right: target, leftRect, rightRect } = rows[i];
+    const next = rows[i + 1];
+    const delta =
+      (next ? next.leftRect.top - leftRect.top : leftRect.height) -
+      (next ? next.rightRect.top - rightRect.top : rightRect.height);
+    if (Math.abs(delta) < 0.01) continue;
+    const element = delta > 0 ? target : source;
+    const win = getWindow(delta > 0 ? right.doc : left.doc);
+    const height = Number.parseFloat(win?.getComputedStyle(element).height);
+    if (!Number.isFinite(height)) continue;
+    changes.push({
+      element,
+      height: height + Math.abs(delta) / (delta > 0 ? rightZoom : leftZoom),
+      value: element.style.getPropertyValue("min-height"),
+      priority: element.style.getPropertyPriority("min-height"),
+    });
+  }
+  for (const { element, height } of changes) {
+    element.style.setProperty("min-height", `${height}px`, "important");
+  }
+  // Keep document positions from the settled layout. By the time a resize or
+  // mutation observer fires, an earlier paragraph may already have changed.
+  const scrollY = getScrollTop(left.doc);
+  const starts = rows.map((row) => ({
+    refPath: row.refPath,
+    top: row.left.getBoundingClientRect().top + scrollY,
+  }));
+  return {
+    offset,
+    zoom: leftZoom,
+    starts,
+    restore() {
+      for (const { element, value, priority } of changes) {
+        element.style.setProperty("min-height", value, priority);
+      }
+    },
+  };
 }
 
 function measure(doc: Document): ScrollSyncAnchor[] {
@@ -236,6 +338,8 @@ export function createScrollSync(
 ): ScrollSyncHandle {
   const suppressionMs = options.suppressionMs ?? 80;
   const lastWrite = new WeakMap<Document, number>();
+  const syncedTop = new WeakMap<Document, number>();
+  const restoreAnchoring: (() => void)[] = [];
   const states: DocState[] = docs.map((doc) => ({
     doc,
     entries: new Map(),
@@ -244,6 +348,52 @@ export function createScrollSync(
     frame: 0,
   }));
   let started = false;
+  let alignment: SplitAlignment | undefined;
+  let leader = states[0];
+
+  const realign = (source: DocState) => {
+    if (!options.alignParagraphs || states.length !== 2) return;
+    // Shrinking a long paper can clamp scrollY before the zoom observer runs.
+    const zoomChanged = alignment && alignment.zoom !== contentZoom(states[0].doc);
+    const previousY =
+      (zoomChanged ? syncedTop.get(source.doc) : undefined) ?? getScrollTop(source.doc);
+    const relativeY = previousY - (source === states[0] ? 0 : alignment?.offset || 0);
+    // Each pane rounds its own scroll position. When the user alternates
+    // panes, both rounding errors can put the same row just below the top.
+    const edgeTolerance = zoomChanged ? 2 : 0;
+    let anchor: { refPath: string; top: number } | undefined;
+    if (alignment && previousY > 0) {
+      const limit = relativeY + edgeTolerance;
+      for (const row of alignment.starts) {
+        if (row.top > limit) break;
+        anchor = row;
+      }
+    }
+    alignment?.restore();
+    alignment = undefined;
+    if (
+      states.some(
+        ({ doc }) =>
+          isPaginatedDocument(doc) ||
+          doc.querySelector('#sdt-content[data-interlinear-hidden="true"]'),
+      )
+    )
+      return;
+    alignment = alignSplitRows(states[0], states[1]);
+    if (!alignment) return;
+    // Preserve the line at the viewport top, even when a diagram loads or a
+    // translation above it shrinks. If the row disappeared, keep the old Y.
+    let target = previousY;
+    if (anchor) {
+      const row = alignment.starts.find((entry) => entry.refPath === anchor.refPath);
+      if (row) {
+        const inside = relativeY - anchor.top;
+        const position = Math.abs(inside) <= edgeTolerance ? 0 : inside;
+        target = row.top + position + (source === states[0] ? 0 : alignment.offset);
+      }
+    }
+    if (Math.abs(getScrollTop(source.doc) - target) > 0.5) setScrollTop(source.doc, target);
+  };
 
   const syncTo = (peer: DocState, pick: ScrollAnchorPick): void => {
     // Rebuild when the ref is unknown: mirrored blocks arrive over time.
@@ -273,6 +423,22 @@ export function createScrollSync(
   };
 
   const syncFrom = (source: DocState): void => {
+    leader = source;
+    if (alignment) {
+      // Keep the same pixel offset even inside the whitespace between blocks.
+      // Fractional progress would pull the shorter paragraph ahead again.
+      const forward = source === states[0];
+      const peer = states[forward ? 1 : 0].doc;
+      const top = getScrollTop(source.doc);
+      const target = Math.max(0, top + (forward ? alignment.offset : -alignment.offset));
+      syncedTop.set(source.doc, top);
+      if (Math.abs(target - getScrollTop(peer)) > 0.5) {
+        setScrollTop(peer, target);
+      }
+      // Record the actual position, including browser rounding and clamping.
+      syncedTop.set(peer, getScrollTop(peer));
+      return;
+    }
     const pick = pickScrollAnchor(measure(source.doc));
     if (!pick) return;
     for (const peer of states) {
@@ -297,6 +463,15 @@ export function createScrollSync(
   const attach = (state: DocState): void => {
     if (state.onScroll) return;
     const handler = () => {
+      if (alignment) {
+        // Gecko can wrap a document across compartments. Compare viewport
+        // positions, not event.target identity, to ignore echoes and nested scrolls.
+        if (getScrollTop(state.doc) === syncedTop.get(state.doc)) return;
+        // Aligned panes only need one pixel offset. Respond to each new
+        // position in this scroll event, even on a quick change of direction.
+        syncFrom(state);
+        return;
+      }
       const written = lastWrite.get(state.doc);
       if (written && Date.now() - written < suppressionMs) return;
       schedule(state);
@@ -323,11 +498,27 @@ export function createScrollSync(
     start() {
       if (started) return;
       started = true;
+      if (options.alignParagraphs && states.length === 2) {
+        // Only one owner should compensate for reflow. Otherwise Gecko also
+        // adjusts scrollY and the peer mistakes that adjustment for input.
+        for (const { doc } of states) {
+          const style = (doc.documentElement as HTMLElement | null)?.style;
+          if (!style) continue;
+          const value = style.getPropertyValue("overflow-anchor");
+          const priority = style.getPropertyPriority("overflow-anchor");
+          style.setProperty("overflow-anchor", "none", "important");
+          restoreAnchoring.push(() => style.setProperty("overflow-anchor", value, priority));
+        }
+      }
+      realign(states[0]);
       for (const state of states) attach(state);
       if (states.length) syncFrom(states[0]);
     },
     stop() {
       started = false;
+      alignment?.restore();
+      alignment = undefined;
+      for (const restore of restoreAnchoring.splice(0)) restore();
       for (const state of states) {
         detach(state);
         const win = getWindow(state.doc);
@@ -346,8 +537,11 @@ export function createScrollSync(
       states.length = 0;
     },
     resync(from?: Document) {
-      const source = states.find((state) => state.doc === from) || states[0];
-      if (source) syncFrom(source);
+      if (!started) return;
+      const source = states.find((state) => state.doc === from) || leader;
+      if (!source) return;
+      realign(source);
+      syncFrom(source);
     },
   };
 }
