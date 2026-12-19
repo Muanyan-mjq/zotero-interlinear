@@ -789,10 +789,33 @@ async function probeRealSplit(): Promise<void> {
 
     const structure = {
       metadata: { processor: { type: "pdf" }, languages: ["en"] },
-      catalog: { outline: [], pages: [{ viewRect: [0, 0, 612, 792] }] },
+catalog: {
+        outline: [
+          { title: "1 Introduction", ref: [2] },
+          { title: "3 Datasets", ref: [6] },
+        ],
+        pages: [{ viewRect: [0, 0, 612, 792] }],
+      },
       content: [
         { type: "paragraph", content: [{ text: "First paragraph of the split fixture." }] },
         { type: "paragraph", content: [{ text: "Second paragraph of the split fixture." }] },
+        {
+          type: "heading", content: [{ text: "1 Introduction" }],
+          anchor: { pageRects: [[0, 71, 440, 160, 456]] },
+        },
+        {
+          type: "paragraph", flowClass: "excluded", content: [{ text: "11664" }],
+          anchor: { pageRects: [[0, 290, 408, 315, 422]] },
+        },
+        {
+          type: "paragraph", flowClass: "excluded", content: [{ text: "2 Related Work" }],
+          anchor: { pageRects: [[0, 71, 375, 160, 391]] },
+        },
+        { type: "paragraph", content: [{ text: "Previous studies explored this problem." }] },
+        {
+          type: "heading", content: [{ text: "3 Datasets" }],
+          anchor: { pageRects: [[0, 71, 300, 160, 316]] },
+        },
         {
           type: "paragraph",
           content: [{ text: "Crawler to Selector" }],
@@ -989,6 +1012,22 @@ async function probeRealSplit(): Promise<void> {
     if (secondary.querySelector("#sdt-content")?.getAttribute("data-interlinear-display") !== "target-only") {
       throw new Error("the secondary pane is not in target-only display mode");
     }
+    for (const pane of [primaryDoc, secondary]) {
+      const headings = pane.querySelectorAll('h2[data-ref-path="4"]');
+      assert.equal(headings.length, 1, "restore the excluded title exactly once");
+      assert.equal(headings[0].textContent, "2 Related Work");
+      assert.equal(headings[0].id, "sdt-4");
+      assert.isNull(pane.querySelector('[data-ref-path="3"]'), "keep page numbers hidden");
+      assert.ok(pane.querySelector('#sdt-4 + .interlinear-translation[data-state="done"]'));
+    }
+    assert.deepEqual(
+      Array.from(internal._state.outline, (item: any) => item.location.href),
+      ["#sdt-2", "#sdt-4", "#sdt-6"],
+    );
+    assert.equal(internal._sdt.structure.catalog.outline.length, 2, "preserve cached outline");
+    const targetAnchor = secondary.getElementById("sdt-4")!;
+    assert.equal(targetAnchor.getBoundingClientRect().height, 0, "hide source text on the right");
+    assert.isAbove(targetAnchor.getClientRects().length, 0, "keep a navigation target on the right");
 
     const secondaryView = internal._secondarySDTView;
     const verifyZoom = async (expected: number) => {
@@ -1024,14 +1063,14 @@ async function probeRealSplit(): Promise<void> {
       if (!image?.naturalWidth || !image.getBoundingClientRect().height) {
         throw new Error("the diagram was not rendered from the original PDF in both panes");
       }
-      const labels = pane.querySelector('p[data-ref-path="2"]');
+      const labels = pane.querySelector('p[data-ref-path="7"]');
       if (!labels || labels.getBoundingClientRect().height > 0) {
         throw new Error("loose labels must not repeat below the recovered diagram");
       }
     }
 
     // A failed native formula crop can be retried using the successful peer.
-    const formulaSelector = 'figure.sdt-source-crop[data-ref-path="4"]';
+    const formulaSelector = 'figure.sdt-source-crop[data-ref-path="9"]';
     const formula = primaryDoc.querySelector(formulaSelector) as HTMLElement;
     const peerFormula = secondary.querySelector(formulaSelector) as HTMLElement;
     const deadline = Date.now() + 5000;
@@ -1091,7 +1130,11 @@ async function probeRealSplit(): Promise<void> {
       await Zotero.Promise.delay(200);
     }
     if (internal._state?.splitType) throw new Error("the split never closed");
-    if (primaryDoc.querySelector(".interlinear-figure")) throw new Error("the crop survived teardown");
+if (primaryDoc.querySelector(".interlinear-figure")) throw new Error("the crop survived teardown");
+    cleanupBilingualReader(reader);
+    assert.isNull(primaryDoc.getElementById("sdt-4"), "remove only the recovered heading");
+    assert.ok(primaryDoc.getElementById("sdt-6"), "keep the original heading");
+    assert.equal(internal._state.outline.length, 2, "restore the original reader outline");
   } finally {
     if (reader) cleanupBilingualReader(reader);
     (Zotero.HTTP as any).request = previousRequest;
