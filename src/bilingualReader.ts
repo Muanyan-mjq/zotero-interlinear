@@ -77,6 +77,11 @@ import {
   refreshReadingLayout,
 } from "./readingLayout";
 import {
+  captureScrollAnchor,
+  restoreScrollAnchor,
+  type ScrollAnchor,
+} from "./readerScrollAnchor";
+import {
   attachReaderInteractions,
   isTextEntryTarget,
   type InteractionController,
@@ -100,6 +105,8 @@ import {
   type ToggleTransition,
 } from "./readerToggle";
 import { whenSecretsReady } from "./secrets";
+import { findFigureCrops, shareNativeCrop, singleRect } from "./readerFigures";
+import { restoreReaderHeadings } from "./readerHeadings";
 import {
   getActiveSDTView,
   getInternalReader,
@@ -109,8 +116,11 @@ import {
   getSDTViewDocument,
   getSDTViewForDocument,
   getSDTViews,
+  matchSDTZoom,
+  renderFigureCrop,
   setReadingMode,
   setReadingModePageWidth,
+  updateReaderHeadings,
   disableSplitView,
   enableSplitView,
   focusSplitView,
@@ -681,6 +691,34 @@ ${buildTranslationCSS(TRANSLATION_CLASS, appearance, "reader", {
   targetLanguage: getTargetLanguage(),
 })}
 ${buildDisplayModeCSS(TRANSLATION_CLASS, SOURCE_CELL_CLASS, appearance.paragraphSpacing)}
+#sdt-content .interlinear-figure {
+      display: block;
+      margin: 0 auto 0.75em;
+      break-inside: avoid;
+    }
+    #sdt-content .interlinear-figure img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: auto;
+      background: white;
+    }
+    #sdt-content .interlinear-figure-labels + p[data-ref-path],
+    #sdt-content .interlinear-figure-labels + p[data-ref-path] + .${TRANSLATION_CLASS} {
+      display: none;
+    }
+    #sdt-content h2.interlinear-recovered-heading + .${TRANSLATION_CLASS}[data-state="done"] {
+      font-weight: bold;
+    }
+    /* Zotero jumps to the source ID even when the translation pane has focus.
+       Keep a zero-height target at the translated title instead of display:none. */
+    #sdt-content[data-interlinear-display="target-only"] h2.interlinear-recovered-heading.${SOURCE_CELL_CLASS} {
+      display: block;
+      height: 0;
+      margin: 0;
+      overflow: hidden;
+      visibility: hidden;
+    }
     #sdt-content[data-interlinear-hidden="true"] .${TRANSLATION_CLASS} {
       display: none;
     }
@@ -1402,6 +1440,14 @@ function ensureReaderInteractions(reader: any, doc: Document): void {
     }
   }
 
+  // Recover titles before the translation scope and split anchors are collected.
+  try {
+    const view = getSDTViewForDocument(reader, doc);
+    const headings = restoreReaderHeadings(doc, getSDTStructure(reader));
+    if (headings.length) updateReaderHeadings(reader, view, headings);
+  } catch (error) {
+    logError(error as Error);
+  }
   highlighter.register(doc);
   documentHighlighters.set(doc, highlighter);
 
@@ -1494,7 +1540,7 @@ function unregisterTabScrollSync(reader: any, doc: Document): void {
   const itemID = Number(reader?.itemID || 0);
   const entry = itemID ? tabSyncs.get(itemID) : null;
   if (!itemID || !entry) return;
-  entry.docs.delete(doc);
+  if (!entry.docs.delete(doc)) return;
   entry.handle?.stop?.();
   entry.handle = null;
   if (entry.docs.size < 2) return;
@@ -2558,18 +2604,121 @@ function mirrorAllTranslations(from: Document, to: Document, overwrite = false):
   return changed;
 }
 
-/** Watch `data-state` changes only, so a run fills the target pane live. */
-function startDualMirror(state: DualViewState): void {
+/** Only replace loose diagram labels once the native PDF crop decodes in both panes. */
+async function showSplitFigures(reader: any, state: DualViewState): Promise<void> {
+  for (const crop of findFigureCrops(getSDTStructure(reader))) {
+    if (dualViews.get(reader) !== state) return;
+    const tag = crop.replacesLabels ? "p" : "figcaption";
+    const anchors = state.docs.map((doc) => {
+      let node = doc.querySelector(`#sdt-content ${tag}[data-ref-path="${crop.ref}"]`);
+      let fallback = false;
+      // Reading mode can drop an excluded labels paragraph from the DOM while
+      // keeping its caption. In that case anchor the recovered figure to the
+      // caption so the diagram still reappears above its own caption.
+      if (crop.replacesLabels && !node) {
+        node = doc.querySelector(
+          `#sdt-content figcaption[data-ref-path="${crop.captionRef}"]`,
+        );
+        fallback = Boolean(node);
+      }
+      return { node, fallback };
+    });
+    const nodes = anchors.map((anchor) => anchor.node);
+    if (
+      nodes.some(
+        (node) =>
+          !node ||
+          node.closest("figure,table") ||
+          node.querySelector("img,figure,table,svg,canvas"),
+      )
+    )
+      continue;
+    try {
+      const url = await renderFigureCrop(reader, crop.page, crop.rect);
+      if (!url || dualViews.get(reader) !== state) continue;
+      const figures = await Promise.all(
+        state.docs.map(async (doc, index) => {
+          const figure = doc.createElement("div");
+          figure.className = "interlinear-figure";
+          if (crop.replacesLabels) figure.classList.add("interlinear-figure-labels");
+          const image = doc.createElement("img");
+          image.alt =
+            crop.replacesLabels && !anchors[index].fallback
+              ? nodes[index]?.textContent || ""
+              : "";
+          image.src = url;
+          await image.decode();
+          figure.append(image);
+          return figure;
+        }),
+      );
+      if (dualViews.get(reader) !== state || nodes.some((node) => !node?.isConnected)) return;
+      nodes.forEach((node, index) => node?.before(figures[index]));
+    } catch (error) {
+      // Never remove the original labels if the renderer or image decoder failed.
+      if (dualViews.get(reader) === state) logError(error as Error);
+    }
+  }
+}
+
+/** Mirror a batch before measuring the two panes in their final layout. */
+function startDualMirror(reader: any, state: DualViewState): void {
   const win = Zotero.getMainWindow() as any;
   if (typeof win?.MutationObserver !== "function") return;
 
+  const active = () => dualViews.get(reader) === state;
+  const views = state.docs.map((doc) => getSDTViewForDocument(reader, doc));
+  // Zotero updates the root --scale variable for toolbar, keyboard and
+  // trackpad zoom. Listen to the result instead of intercepting input events.
+  const mirrorZoom = (index: number) => {
+    if (!active()) return;
+    try {
+      if (matchSDTZoom(views[index], views[1 - index])) {
+        state.sync.resync(state.docs[index]);
+      }
+    } catch (error) {
+      logError(error as Error);
+    }
+  };
+  mirrorZoom(0);
+  state.docs.forEach((doc, index) => {
+    if (!doc.documentElement) return;
+    const zoom = new win.MutationObserver(() => mirrorZoom(index));
+    zoom.observe(doc.documentElement, { attributes: true, attributeFilter: ["style"] });
+    state.observers.push(zoom);
+  });
+  // Track in-flight retries only. A crop that already succeeded once can fail
+  // again after a later reflow, and the observer only mutates state when a
+  // render actually runs, so a permanent one-shot guard is too strict.
+  const retrying = new Set<number>();
+  const retryCrop = async (ref: number) => {
+    if (!active() || retrying.has(ref)) return null;
+    const bounds = singleRect(getSDTStructure(reader)?.content?.[ref]);
+    if (!bounds) return null;
+    retrying.add(ref);
+    try {
+      return await renderFigureCrop(reader, bounds[0], bounds.slice(1));
+    } finally {
+      retrying.delete(ref);
+    }
+  };
+  let lastScrollAt = 0;
+  const onScroll = () => {
+    lastScrollAt = Date.now();
+  };
   const pending = new Set<string>();
-  let scheduled = false;
   const flush = () => {
-    scheduled = false;
+    state.timer = null;
+    if (!active()) return;
+    // Keep the scroll path cheap. Re-measure the whole document once the
+    // current gesture has settled, including the trackpad's momentum phase.
+    const remaining = 100 - (Date.now() - lastScrollAt);
+    if (remaining > 0) {
+      state.timer = setTimeout(flush, remaining);
+      return;
+    }
     const refs = Array.from(pending);
     pending.clear();
-    if (!refs.length) return;
     for (const from of state.docs) {
       for (const refPath of refs) {
         for (const to of state.docs) {
@@ -2577,12 +2726,34 @@ function startDualMirror(state: DualViewState): void {
         }
       }
     }
-    for (const doc of state.docs) refreshReadingLayout(doc);
+    state.sync.resync();
+    if (refs.length) {
+      for (const doc of state.docs) refreshReadingLayout(doc);
+    }
+  };
+  const schedule = () => {
+    if (!state.timer) state.timer = setTimeout(flush, 150);
   };
 
+  const resize = win.ResizeObserver && new win.ResizeObserver(schedule);
+  if (resize) state.observers.push(resize);
   for (const from of state.docs) {
+    const other = state.docs[0] === from ? state.docs[1] : state.docs[0];
+    const share = (figure: HTMLElement) => {
+      void shareNativeCrop(figure, other, active, retryCrop).catch((error) => {
+        if (active()) logError(error);
+      });
+    };
     const observer = new win.MutationObserver((mutations: any[]) => {
+      let changed = false;
       for (const mutation of mutations) {
+        if (mutation.attributeName === "data-source-crop-state") {
+          // The native placeholder already has its dimensions. Updating its
+          // pixels does not require measuring every paragraph again.
+          share(mutation.target);
+          continue;
+        }
+        changed = true;
         if (mutation.type === "attributes") {
           const element = mutation.target as HTMLElement;
           const block = element?.classList?.contains?.(TRANSLATION_CLASS)
@@ -2599,9 +2770,7 @@ function startDualMirror(state: DualViewState): void {
           }
         }
       }
-      if (!pending.size || scheduled) return;
-      scheduled = true;
-      state.timer = setTimeout(flush, 150);
+      if (changed) schedule();
     });
     const root = from.querySelector("#sdt-content");
     if (!root) continue;
@@ -2609,9 +2778,23 @@ function startDualMirror(state: DualViewState): void {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-state"],
+      attributeFilter: [
+        "data-state",
+        "data-interlinear-hidden",
+        "data-interlinear-display",
+        "data-source-crop-state",
+      ],
     });
+    if (from.body) observer.observe(from.body, { attributes: true, attributeFilter: ["class"] });
+    resize?.observe(root);
     state.observers.push(observer);
+    from.addEventListener("scroll", onScroll, true);
+    state.observers.push({ disconnect: () => from.removeEventListener("scroll", onScroll, true) });
+    for (const figure of root.querySelectorAll<HTMLElement>(
+      'figure.sdt-source-crop:is([data-source-crop-state="loaded"], [data-source-crop-state="unavailable"])',
+    )) {
+      share(figure);
+    }
   }
 }
 
@@ -2655,21 +2838,78 @@ function teardownDualView(reader: any): DualViewState | null {
     }
   }
   if (state.timer) clearTimeout(state.timer);
+  for (const doc of state.docs) {
+    for (const node of doc.querySelectorAll("#sdt-content .interlinear-figure")) node.remove();
+  }
   return state;
 }
 
-function disableDualView(reader: any, toolbarDoc?: Document): void {
-  const state = teardownDualView(reader);
+async function disableDualView(reader: any, toolbarDoc?: Document): Promise<void> {
+  const state = dualViews.get(reader);
   if (!state) return;
-  for (const doc of state.docs) unlockDisplayMode(doc);
-  if (state.createdSplit) void disableSplitView(reader);
+  const anchors = state.docs.map((doc) => {
+    try {
+      return captureScrollAnchor(doc);
+    } catch (_) {
+      return null;
+    }
+  });
+  const primaryDoc = state.docs[0];
+  const closedWidth = Number(primaryDoc?.defaultView?.innerWidth) || 0;
+  teardownDualView(reader);
+  if (state.createdSplit) {
+    // Keep the source-only layout until Zotero has closed the split and the
+    // surviving pane is full width. Switching back to side-by-side while the
+    // pane is still half width makes both columns wrap into a very tall
+    // temporary document and moves the scroll position to the end.
+    await disableSplitView(reader);
+    if (primaryDoc?.querySelector("#sdt-content")) {
+      const view = getSDTViewForDocument(reader, primaryDoc);
+      // Stub views in tests have no iframe container; there is no pane width
+      // to wait for there.
+      if (view?._container && view?._iframe) {
+        const win = primaryDoc.defaultView as any;
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          const width = Number(win?.innerWidth) || 0;
+          if (!isSplitView(reader) && (closedWidth <= 0 || width > closedWidth + 20)) break;
+          await Zotero.Promise.delay(16);
+        }
+        await Zotero.Promise.delay(40);
+      }
+      unlockDisplayMode(primaryDoc);
+      restoreScrollAnchor(primaryDoc, anchors[0]);
+    }
+  } else {
+    state.docs.forEach((doc, index) => {
+      if (!doc?.querySelector("#sdt-content")) return;
+      unlockDisplayMode(doc);
+      restoreScrollAnchor(doc, anchors[index]);
+    });
+  }
+  registerTabScrollSync(reader, state.docs[0]);
+  if (!state.createdSplit) registerTabScrollSync(reader, state.docs[1]);
   updateDualButtonState(reader, toolbarDoc);
 }
 
 async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void> {
   if (dualViews.has(reader)) {
-    disableDualView(reader, toolbarDoc);
+    await disableDualView(reader, toolbarDoc);
     return;
+  }
+
+  // Leave the bilingual columns before Zotero narrows the primary pane. In
+  // side-by-side mode half width wraps both columns into a much taller
+  // document; Zotero's resize anchoring then preserves a paragraph far below
+  // the original position, which clamps to the final page (references) once
+  // the panes switch to single-column layouts.
+  const existingPrimaryDoc =
+    getSDTDocuments(reader)[0] || getSDTViewDocument(getActiveSDTView(reader));
+  let beforeAnchor: ScrollAnchor | null = null;
+  if (existingPrimaryDoc?.querySelector("#sdt-content")) {
+    beforeAnchor = captureScrollAnchor(existingPrimaryDoc);
+    lockDisplayMode(existingPrimaryDoc, "source-only");
+    restoreScrollAnchor(existingPrimaryDoc, beforeAnchor);
   }
 
   let result: Awaited<ReturnType<typeof enableSplitView>> = null;
@@ -2679,38 +2919,50 @@ async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void>
     logError(error as Error);
   }
   if (!result || result.docs.length < 2) {
+    if (existingPrimaryDoc?.querySelector("#sdt-content")) {
+      unlockDisplayMode(existingPrimaryDoc);
+      restoreScrollAnchor(existingPrimaryDoc, beforeAnchor);
+    }
     showError(reader, getString("split-error-unsupported"));
     return;
   }
 
   const docs = result.docs.slice(0, 2);
-  for (const doc of docs) {
-    installStyles(doc);
-    ensureReaderInteractions(reader, doc);
-    observeReadingLayout(getSDTViewForDocument(reader, doc), doc);
-    const content = doc.querySelector("#sdt-content") as HTMLElement | null;
-    if (content) delete content.dataset.interlinearHidden;
-  }
-  focusSplitView(reader, true);
-
   const state: DualViewState = {
     docs,
-    sync: createScrollSync(docs),
+    sync: createScrollSync(docs, { alignParagraphs: true }),
     observers: [],
     createdSplit: result.created,
     timer: null,
   };
   dualViews.set(reader, state);
+  // Exclude both panes before attaching interactions. Otherwise the optional
+  // same-attachment tab sync can fight the dedicated split scroll handler.
+  for (const doc of docs) {
+    unregisterTabScrollSync(reader, doc);
+    installStyles(doc);
+    ensureReaderInteractions(reader, doc);
+    const content = doc.querySelector("#sdt-content") as HTMLElement | null;
+    if (content) delete content.dataset.interlinearHidden;
+  }
+  lockDisplayMode(docs[0], "source-only");
+  lockDisplayMode(docs[1], "target-only");
+  restoreScrollAnchor(docs[0], beforeAnchor);
+  for (const doc of docs) observeReadingLayout(getSDTViewForDocument(reader, doc), doc);
+  focusSplitView(reader, true);
 
   const source =
     countDoneBlocks(docs[0]) >= countDoneBlocks(docs[1]) ? docs[0] : docs[1];
   const target = docs[0] === source ? docs[1] : docs[0];
   mirrorAllTranslations(source, target);
 
-  lockDisplayMode(docs[0], "source-only");
-  lockDisplayMode(docs[1], "target-only");
-  startDualMirror(state);
+  startDualMirror(reader, state);
   state.sync.start();
+  // Alignment adds compensating min-heights above the viewport. Restore the
+  // pre-split paragraph once more, then realign the peer to that position.
+  restoreScrollAnchor(docs[0], beforeAnchor);
+  state.sync.resync(docs[0]);
+  void showSplitFigures(reader, state).catch(logError);
 
   const toggleState = getToggleState(reader);
   if (toggleState === "empty") {
@@ -2766,7 +3018,9 @@ export function renderBilingualToolbarButtons(event: any): void {
   updateDisplayButtonState(reader, doc);
 
   registerToolbarHandlers(doc, SPLIT_BUTTON_CLASS, {
-    onClick: () => void toggleDualView(reader, doc),
+    onClick: () => {
+      void toggleDualView(reader, doc).catch((error) => logError(error as Error));
+    },
   });
 
   if (!doc.querySelector(`.${SPLIT_BUTTON_CLASS}`)) {
@@ -2879,7 +3133,13 @@ export function cleanupBilingualReader(reader: any): void {
   for (const view of getSDTViews(reader)) {
     try {
       const doc = getSDTViewDocument(view);
-      if (doc) clearTranslations(doc);
+      if (!doc) continue;
+      clearTranslations(doc);
+      const headings = doc.querySelectorAll("#sdt-content h2.interlinear-recovered-heading");
+      if (headings.length) {
+        for (const heading of headings) heading.remove();
+        updateReaderHeadings(reader, view, []);
+      }
     } catch (_) {
       // A split view's iframe may already have been destroyed.
     }
