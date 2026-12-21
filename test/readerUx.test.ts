@@ -1163,7 +1163,12 @@ if (primaryDoc.querySelector(".interlinear-figure")) throw new Error("the crop s
       error?.stack ||
       error?.message ||
       (error === undefined ? "rejected with undefined" : String(error));
-    throw new Error(`real-split failed at ${stage}: ${detail}`);
+    const wrapped = new Error();
+    Object.defineProperty(wrapped, "message", {
+      value: `real-split failed at ${stage}: ${detail}`,
+      enumerable: true,
+    });
+    throw wrapped;
   } finally {
     if (reader) cleanupBilingualReader(reader);
     (Zotero.HTTP as any).request = previousRequest;
