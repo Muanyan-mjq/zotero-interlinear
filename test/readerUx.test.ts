@@ -875,10 +875,21 @@ catalog: {
     stage = "hover";
     const primaryDoc: Document = primary._iframeDocument;
     const translatedDeadline = Date.now() + 8000;
+    let translated = 0;
     while (Date.now() < translatedDeadline) {
-      if (primaryDoc.querySelectorAll('.interlinear-translation[data-state="done"]').length >= 2) break;
+      translated = primaryDoc.querySelectorAll(
+        '.interlinear-translation[data-state="done"]',
+      ).length;
+      const total = primaryDoc.querySelectorAll(".interlinear-translation").length;
+      const pending = primaryDoc.querySelectorAll(
+        '.interlinear-translation[data-state="loading"], .interlinear-translation[data-state="queued"]',
+      ).length;
+      if (translated >= 2 && pending === 0 && translated === total) break;
       await Zotero.Promise.delay(100);
     }
+    // Let the final layout refresh settle so it cannot clear a hover painted
+    // while the remaining fixture blocks are still finishing.
+    await Zotero.Promise.delay(250);
     const sourceBlock = primaryDoc.querySelector('[data-ref-path="0"]') as HTMLElement | null;
     if (!sourceBlock) throw new Error("the real SDT document has no source paragraph");
     const block = primaryDoc.querySelector(
