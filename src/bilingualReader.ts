@@ -77,6 +77,11 @@ import {
   refreshReadingLayout,
 } from "./readingLayout";
 import {
+  captureScrollAnchor,
+  restoreScrollAnchor,
+  type ScrollAnchor,
+} from "./readerScrollAnchor";
+import {
   attachReaderInteractions,
   isTextEntryTarget,
   type InteractionController,
@@ -2839,11 +2844,49 @@ function teardownDualView(reader: any): DualViewState | null {
   return state;
 }
 
-function disableDualView(reader: any, toolbarDoc?: Document): void {
-  const state = teardownDualView(reader);
+async function disableDualView(reader: any, toolbarDoc?: Document): Promise<void> {
+  const state = dualViews.get(reader);
   if (!state) return;
-  for (const doc of state.docs) unlockDisplayMode(doc);
-  if (state.createdSplit) void disableSplitView(reader);
+  const anchors = state.docs.map((doc) => {
+    try {
+      return captureScrollAnchor(doc);
+    } catch (_) {
+      return null;
+    }
+  });
+  const primaryDoc = state.docs[0];
+  const closedWidth = Number(primaryDoc?.defaultView?.innerWidth) || 0;
+  teardownDualView(reader);
+  if (state.createdSplit) {
+    // Keep the source-only layout until Zotero has closed the split and the
+    // surviving pane is full width. Switching back to side-by-side while the
+    // pane is still half width makes both columns wrap into a very tall
+    // temporary document and moves the scroll position to the end.
+    await disableSplitView(reader);
+    if (primaryDoc?.querySelector("#sdt-content")) {
+      const view = getSDTViewForDocument(reader, primaryDoc);
+      // Stub views in tests have no iframe container; there is no pane width
+      // to wait for there.
+      if (view?._container && view?._iframe) {
+        const win = primaryDoc.defaultView as any;
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          const width = Number(win?.innerWidth) || 0;
+          if (!isSplitView(reader) && (closedWidth <= 0 || width > closedWidth + 20)) break;
+          await Zotero.Promise.delay(16);
+        }
+        await Zotero.Promise.delay(40);
+      }
+      unlockDisplayMode(primaryDoc);
+      restoreScrollAnchor(primaryDoc, anchors[0]);
+    }
+  } else {
+    state.docs.forEach((doc, index) => {
+      if (!doc?.querySelector("#sdt-content")) return;
+      unlockDisplayMode(doc);
+      restoreScrollAnchor(doc, anchors[index]);
+    });
+  }
   registerTabScrollSync(reader, state.docs[0]);
   if (!state.createdSplit) registerTabScrollSync(reader, state.docs[1]);
   updateDualButtonState(reader, toolbarDoc);
@@ -2851,8 +2894,22 @@ function disableDualView(reader: any, toolbarDoc?: Document): void {
 
 async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void> {
   if (dualViews.has(reader)) {
-    disableDualView(reader, toolbarDoc);
+    await disableDualView(reader, toolbarDoc);
     return;
+  }
+
+  // Leave the bilingual columns before Zotero narrows the primary pane. In
+  // side-by-side mode half width wraps both columns into a much taller
+  // document; Zotero's resize anchoring then preserves a paragraph far below
+  // the original position, which clamps to the final page (references) once
+  // the panes switch to single-column layouts.
+  const existingPrimaryDoc =
+    getSDTDocuments(reader)[0] || getSDTViewDocument(getActiveSDTView(reader));
+  let beforeAnchor: ScrollAnchor | null = null;
+  if (existingPrimaryDoc?.querySelector("#sdt-content")) {
+    beforeAnchor = captureScrollAnchor(existingPrimaryDoc);
+    lockDisplayMode(existingPrimaryDoc, "source-only");
+    restoreScrollAnchor(existingPrimaryDoc, beforeAnchor);
   }
 
   let result: Awaited<ReturnType<typeof enableSplitView>> = null;
@@ -2862,6 +2919,10 @@ async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void>
     logError(error as Error);
   }
   if (!result || result.docs.length < 2) {
+    if (existingPrimaryDoc?.querySelector("#sdt-content")) {
+      unlockDisplayMode(existingPrimaryDoc);
+      restoreScrollAnchor(existingPrimaryDoc, beforeAnchor);
+    }
     showError(reader, getString("split-error-unsupported"));
     return;
   }
@@ -2881,10 +2942,13 @@ async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void>
     unregisterTabScrollSync(reader, doc);
     installStyles(doc);
     ensureReaderInteractions(reader, doc);
-    observeReadingLayout(getSDTViewForDocument(reader, doc), doc);
     const content = doc.querySelector("#sdt-content") as HTMLElement | null;
     if (content) delete content.dataset.interlinearHidden;
   }
+  lockDisplayMode(docs[0], "source-only");
+  lockDisplayMode(docs[1], "target-only");
+  restoreScrollAnchor(docs[0], beforeAnchor);
+  for (const doc of docs) observeReadingLayout(getSDTViewForDocument(reader, doc), doc);
   focusSplitView(reader, true);
 
   const source =
@@ -2892,10 +2956,12 @@ async function toggleDualView(reader: any, toolbarDoc?: Document): Promise<void>
   const target = docs[0] === source ? docs[1] : docs[0];
   mirrorAllTranslations(source, target);
 
-  lockDisplayMode(docs[0], "source-only");
-  lockDisplayMode(docs[1], "target-only");
   startDualMirror(reader, state);
   state.sync.start();
+  // Alignment adds compensating min-heights above the viewport. Restore the
+  // pre-split paragraph once more, then realign the peer to that position.
+  restoreScrollAnchor(docs[0], beforeAnchor);
+  state.sync.resync(docs[0]);
   void showSplitFigures(reader, state).catch(logError);
 
   const toggleState = getToggleState(reader);
