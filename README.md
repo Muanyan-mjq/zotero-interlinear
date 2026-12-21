@@ -231,3 +231,7 @@ On Windows the path is typically `C:\Program Files\Zotero\zotero.exe`. CI runs l
 ## Acknowledgements
 
 Interlinear is based on [quillamio/bilingual-reader](https://github.com/quillamio/bilingual-reader) (AGPL-3.0-or-later); adapted contributions and template sources are recorded in [NOTICE.md](NOTICE.md). If you used the original Bilingual Reader, uninstall it before installing Interlinear — your old settings and translation cache are copied into Interlinear's own namespace on first start, and the original data is left untouched.
+
+## Contributors
+
+- [@shooterLee414](https://github.com/shooterLee414) — improved the bilingual split-screen reading experience: paragraph alignment, synchronized zoom, and image display (#23, integrated via #25).
