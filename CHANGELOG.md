@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The pre-Interlinear history of the fork lives in the Git history and is not
 reproduced here.
 
+## [0.9.4] - 2026-12-21
+
+### Added
+
+- Split-view reading improvements (contributed in PR #23): source and
+  translation paragraphs now account for each other's rendered height to reduce
+  alignment drift, scroll sync can be driven from either pane, zoom changes are
+  mirrored to the peer pane while preserving the reading position, and missing
+  figures and formulas are recovered from the original PDF and reused across
+  panes.
+- Recover section headings and table-of-contents entries that Zotero's SDT
+  parser marked as excluded (contributed in PR #24). Restored headings keep
+  their source-ref path, participate in translation, and appear in both source
+  and translation navigation.
+
+### Fixed
+
+- Opening or closing split view no longer jumps to the references at the end of
+  the document: the primary pane stays source-only while split view initializes
+  and the scroll anchor is captured and restored around the toggle.
+- Scroll-anchor capture now skips hidden or zero-height blocks, prefers
+  translation blocks in target-only mode, and falls back to the nearest visible
+  source block above the viewport.
+- Restored diagrams keep their captions when the original label is absent from
+  the DOM.
+- Crop-retry requests are guarded against concurrent duplicates, and split-view
+  button errors are logged instead of becoming unhandled promise rejections.
+
 ## [0.9.3] - 2026-12-02
 
 ### Fixed
