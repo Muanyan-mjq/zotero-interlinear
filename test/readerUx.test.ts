@@ -780,12 +780,17 @@ async function probeRealSplit(): Promise<void> {
   await Zotero.File.putContentsAsync(pdfFile, splitFixturePDF());
   let attachment: any = null;
   let reader: any = null;
+  let stage = "setup";
   try {
     attachment = await (Zotero.Attachments as any).importFromFile({ file: pdfFile });
+    stage = "open-reader";
     reader = await (Zotero.Reader as any).open(attachment.id);
+    stage = "init-reader";
     await reader._initPromise;
     const internal = reader._internalReader;
     await internal._primaryView.initializedPromise;
+
+    stage = "reading-mode";
 
     const structure = {
       metadata: { processor: { type: "pdf" }, languages: ["en"] },
@@ -865,7 +870,9 @@ catalog: {
 
     // Hover the untouched, single-pane reader first: this exercises the
     // production interaction wiring (toolbar render -> attach -> highlight).
+    stage = "translate";
     await toggleBilingualReading(reader);
+    stage = "hover";
     const primaryDoc: Document = primary._iframeDocument;
     const translatedDeadline = Date.now() + 8000;
     while (Date.now() < translatedDeadline) {
@@ -978,6 +985,7 @@ catalog: {
 
     primary.zoomReset();
     primary.zoomIn();
+    stage = "open-split";
     button.click();
     const splitDeadline = Date.now() + 25000;
     let secondary: Document | null = null;
@@ -995,6 +1003,7 @@ catalog: {
     }
     if (!secondary) throw new Error("the split opened but the second pane has no SDT document");
 
+    stage = "mirror";
     const mirrorDeadline = Date.now() + 12000;
     while (Date.now() < mirrorDeadline) {
       const done = secondary.querySelectorAll('.interlinear-translation[data-state="done"]').length;
@@ -1012,6 +1021,7 @@ catalog: {
     if (secondary.querySelector("#sdt-content")?.getAttribute("data-interlinear-display") !== "target-only") {
       throw new Error("the secondary pane is not in target-only display mode");
     }
+    stage = "headings";
     for (const pane of [primaryDoc, secondary]) {
       const headings = pane.querySelectorAll('h2[data-ref-path="4"]');
       assert.equal(headings.length, 1, "restore the excluded title exactly once");
@@ -1029,6 +1039,7 @@ catalog: {
     assert.equal(targetAnchor.getBoundingClientRect().height, 0, "hide source text on the right");
     assert.isAbove(targetAnchor.getClientRects().length, 0, "keep a navigation target on the right");
 
+    stage = "zoom";
     const secondaryView = internal._secondarySDTView;
     const verifyZoom = async (expected: number) => {
       await Zotero.Promise.delay(80);
@@ -1054,6 +1065,7 @@ catalog: {
     secondaryView.zoomReset();
     await verifyZoom(1);
 
+    stage = "image";
     const imageDeadline = Date.now() + 5000;
     while (!secondary.querySelector(".interlinear-figure img") && Date.now() < imageDeadline) {
       await Zotero.Promise.delay(100);
@@ -1069,6 +1081,7 @@ catalog: {
       }
     }
 
+    stage = "formula";
     // A failed native formula crop can be retried using the successful peer.
     const formulaSelector = 'figure.sdt-source-crop[data-ref-path="9"]';
     const formula = primaryDoc.querySelector(formulaSelector) as HTMLElement;
@@ -1129,6 +1142,7 @@ catalog: {
     }
 
     // Close again through the same button; the split and both overlays go away.
+    stage = "close";
     button = toolbarDoc.querySelector(".interlinear-split-button") as HTMLElement | null;
     if (!button) throw new Error("the split button vanished after the split opened");
     button.click();
@@ -1139,10 +1153,17 @@ catalog: {
     }
     if (internal._state?.splitType) throw new Error("the split never closed");
 if (primaryDoc.querySelector(".interlinear-figure")) throw new Error("the crop survived teardown");
+    stage = "cleanup";
     cleanupBilingualReader(reader);
     assert.isNull(primaryDoc.getElementById("sdt-4"), "remove only the recovered heading");
     assert.ok(primaryDoc.getElementById("sdt-6"), "keep the original heading");
     assert.equal(internal._state.outline.length, 2, "restore the original reader outline");
+  } catch (error: any) {
+    const detail =
+      error?.stack ||
+      error?.message ||
+      (error === undefined ? "rejected with undefined" : String(error));
+    throw new Error(`real-split failed at ${stage}: ${detail}`);
   } finally {
     if (reader) cleanupBilingualReader(reader);
     (Zotero.HTTP as any).request = previousRequest;

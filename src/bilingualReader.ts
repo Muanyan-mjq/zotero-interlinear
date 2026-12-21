@@ -3018,7 +3018,9 @@ export function renderBilingualToolbarButtons(event: any): void {
   updateDisplayButtonState(reader, doc);
 
   registerToolbarHandlers(doc, SPLIT_BUTTON_CLASS, {
-    onClick: () => void toggleDualView(reader, doc),
+    onClick: () => {
+      void toggleDualView(reader, doc).catch((error) => logError(error as Error));
+    },
   });
 
   if (!doc.querySelector(`.${SPLIT_BUTTON_CLASS}`)) {
