@@ -2604,9 +2604,21 @@ async function showSplitFigures(reader: any, state: DualViewState): Promise<void
   for (const crop of findFigureCrops(getSDTStructure(reader))) {
     if (dualViews.get(reader) !== state) return;
     const tag = crop.replacesLabels ? "p" : "figcaption";
-    const nodes = state.docs.map((doc) =>
-      doc.querySelector(`#sdt-content ${tag}[data-ref-path="${crop.ref}"]`),
-    );
+    const anchors = state.docs.map((doc) => {
+      let node = doc.querySelector(`#sdt-content ${tag}[data-ref-path="${crop.ref}"]`);
+      let fallback = false;
+      // Reading mode can drop an excluded labels paragraph from the DOM while
+      // keeping its caption. In that case anchor the recovered figure to the
+      // caption so the diagram still reappears above its own caption.
+      if (crop.replacesLabels && !node) {
+        node = doc.querySelector(
+          `#sdt-content figcaption[data-ref-path="${crop.captionRef}"]`,
+        );
+        fallback = Boolean(node);
+      }
+      return { node, fallback };
+    });
+    const nodes = anchors.map((anchor) => anchor.node);
     if (
       nodes.some(
         (node) =>
@@ -2625,7 +2637,10 @@ async function showSplitFigures(reader: any, state: DualViewState): Promise<void
           figure.className = "interlinear-figure";
           if (crop.replacesLabels) figure.classList.add("interlinear-figure-labels");
           const image = doc.createElement("img");
-          image.alt = crop.replacesLabels ? nodes[index]?.textContent || "" : "";
+          image.alt =
+            crop.replacesLabels && !anchors[index].fallback
+              ? nodes[index]?.textContent || ""
+              : "";
           image.src = url;
           await image.decode();
           figure.append(image);

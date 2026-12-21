@@ -66,6 +66,8 @@ export async function shareNativeCrop(
 
 interface FigureCrop {
   ref: number;
+  /** Caption block index; real reading mode may drop excluded label paragraphs. */
+  captionRef: number;
   page: number;
   rect: number[];
   replacesLabels: boolean;
@@ -122,6 +124,7 @@ export function findFigureCrops(structure: any): FigureCrop[] {
       ) {
         crops.push({
           ref: i - 1,
+          captionRef: i,
           page,
           replacesLabels: true,
           rect: [x1 - 8, Math.max(top + 1, y1 - 8), x2 + 8, y2 + 8],
@@ -158,6 +161,7 @@ export function findFigureCrops(structure: any): FigureCrop[] {
     if (clear && columnTop - top >= 80) {
       crops.push({
         ref: i,
+        captionRef: i,
         page,
         replacesLabels: false,
         rect: [left - 2, top + 2, right + 2, columnTop + 2],

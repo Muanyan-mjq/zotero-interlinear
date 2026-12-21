@@ -66,7 +66,7 @@ const caption = block("caption", "Figure 1: Architecture", [71, 570, 526, 630]);
 
 test("split crops include borders around diagram labels and stop before the caption", () => {
   assert.deepEqual(findFigureCrops(structure(labels, caption)), [
-    { ref: 0, page: 0, replacesLabels: true, rect: [68, 637, 527, 773] },
+    { ref: 0, captionRef: 1, page: 0, replacesLabels: true, rect: [68, 637, 527, 773] },
   ]);
 });
 
@@ -86,7 +86,7 @@ test("an empty column above a caption can recover a graph without a text layer",
   const left = block("heading", "Methods", [71, 751, 291, 771]);
   const right = block("caption", "Fig. 3. Training curves", [306, 484, 526, 544]);
   assert.deepEqual(findFigureCrops(structure(left, right)), [
-    { ref: 1, page: 0, replacesLabels: false, rect: [304, 546, 528, 773] },
+    { ref: 1, captionRef: 1, page: 0, replacesLabels: false, rect: [304, 546, 528, 773] },
   ]);
   const native = block("image", "", [307, 558, 524, 768]);
   assert.deepEqual(findFigureCrops(structure(left, native, right)), []);
