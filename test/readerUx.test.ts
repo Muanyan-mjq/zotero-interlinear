@@ -1160,9 +1160,9 @@ if (primaryDoc.querySelector(".interlinear-figure")) throw new Error("the crop s
     assert.equal(internal._state.outline.length, 2, "restore the original reader outline");
   } catch (error: any) {
     const detail =
-      error?.stack ||
       error?.message ||
-      (error === undefined ? "rejected with undefined" : String(error));
+      (error === undefined ? "rejected with undefined" : String(error)) ||
+      error?.stack;
     const wrapped = new Error();
     Object.defineProperty(wrapped, "message", {
       value: `real-split failed at ${stage}: ${detail}`,
